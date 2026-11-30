@@ -2492,8 +2492,9 @@ input::placeholder, textarea::placeholder { color: var(--ice4); }
   <button onclick="richEmbedSlides('k-content')" title="הטמע Google Slides" style="font-size:11px;padding:0 6px">📊 Slides</button>
   <button onclick="richEmbedSheets('k-content')" title="הטמע Google Sheets" style="font-size:11px;padding:0 6px">📋 Sheets</button>
   <button onclick="richEmbedIframe('k-content')" title="הטמע iframe" style="font-size:11px;padding:0 6px">⊞ Embed</button>
+  <button onclick="toggleKbPreview('k-content',this)" title="תצוגה מקדימה — איך זה ייראה בפועל" style="font-size:11px;padding:0 6px">👁 תצוגה</button>
 </div>
-<textarea id="k-content" class="rich-editor" placeholder="הכנס כאן את תוכן הידע..." style="min-height:160px" oninput="updateKbCharCount('k-content','k-content-counter')"></textarea><div id="k-content-counter" style="margin-top:6px;font-size:11px;font-family:'DM Mono',monospace;text-align:left;color:var(--ice3)"></div></div>
+<textarea id="k-content" class="rich-editor" placeholder="הכנס כאן את תוכן הידע..." style="min-height:160px" oninput="updateKbCharCount('k-content','k-content-counter')"></textarea><div id="k-content-counter" style="margin-top:6px;font-size:11px;font-family:'DM Mono',monospace;text-align:left;color:var(--ice3)"></div><div id="k-content-preview" style="display:none;margin-top:8px;padding:12px 14px;background:var(--ink2);border:1px solid var(--line2);border-radius:12px;max-height:320px;overflow:auto;direction:rtl"></div></div>
               <div class="field">
                 <label class="field-label">העלה קובץ PDF / Word (אופציונלי)</label>
                 <div style="background:var(--gold-bg);border:1.5px dashed var(--gold-line);border-radius:14px;padding:1.5rem;text-align:center">
@@ -10709,6 +10710,7 @@ function richCmd(areaId, cmd) {
     ta.selectionStart = ta.selectionEnd = start + openTag.length;
   }
   ta.focus();
+  updateKbCharCount(areaId, areaId + '-counter');
 }
 
 // Ctrl+B / Ctrl+I / Ctrl+U keyboard shortcuts for the rich article editor
@@ -10731,10 +10733,19 @@ function richHeader(areaId) {
   const start = ta.selectionStart;
   const lineStart = ta.value.lastIndexOf('\n', start - 1) + 1;
   const before = ta.value.substring(0, lineStart);
-  const after = ta.value.substring(lineStart);
-  ta.value = before + '▸ ' + after;
-  ta.selectionStart = ta.selectionEnd = lineStart + 2;
+  const rest = ta.value.substring(lineStart);
+  // Toggle: strip an existing ▸/#… header marker, otherwise add ▸. Works on
+  // the current line without ever inserting a blank line, so clicking it twice
+  // cleanly undoes it.
+  const hdr = rest.match(/^(▸ |#{1,6} )/);
+  let newRest, delta;
+  if (hdr) { newRest = rest.slice(hdr[0].length); delta = -hdr[0].length; }
+  else { newRest = '▸ ' + rest; delta = 2; }
+  ta.value = before + newRest;
+  const pos = Math.max(lineStart, start + delta);
+  ta.selectionStart = ta.selectionEnd = pos;
   ta.focus();
+  updateKbCharCount(areaId, areaId + '-counter');
 }
 
 function richBullet(areaId) {
@@ -10747,6 +10758,7 @@ function richBullet(areaId) {
   ta.value = before + '• ' + after;
   ta.selectionStart = ta.selectionEnd = lineStart + 2;
   ta.focus();
+  updateKbCharCount(areaId, areaId + '-counter');
 }
 
 // Live char counter for the knowledge editors. Counts what the AI actually
@@ -10770,6 +10782,21 @@ function updateKbCharCount(taId, counterId){
   else { color='var(--danger)'; note='✕ חורג מהמגבלה — הסוכן עלול לא לקרוא. פצל למספר מאמרים'; }
   el.style.color=color;
   el.textContent=n.toLocaleString('en-US')+' / '+BUDGET.toLocaleString('en-US')+' תווים (לקריאת ה-AI) · '+note;
+  var pv=document.getElementById(taId+'-preview');
+  if(pv && pv.style.display && pv.style.display!=='none'){ pv.innerHTML=formatContent(ta.value); }
+}
+
+// Live preview toggle for a knowledge editor — renders the formatted result
+// (bold, headers, bullets, images) so the author sees the final look instead
+// of the raw ** / ▸ markers in the textarea. Updates live via updateKbCharCount.
+function toggleKbPreview(taId, btn){
+  var pv=document.getElementById(taId+'-preview');
+  var ta=document.getElementById(taId);
+  if(!pv||!ta) return;
+  var show = !pv.style.display || pv.style.display==='none';
+  pv.style.display = show?'block':'none';
+  if(btn) btn.style.background = show?'var(--gold-bg)':'';
+  pv.innerHTML = show ? formatContent(ta.value) : '';
 }
 
 async function richFileUpload(areaId){
@@ -15485,8 +15512,9 @@ function renderManagersDiscipline(){
   <button onclick="richEmbedSlides('k-edit-content')" title="הטמע Google Slides" style="font-size:11px;padding:0 6px">📊 Slides</button>
   <button onclick="richEmbedSheets('k-edit-content')" title="הטמע Google Sheets" style="font-size:11px;padding:0 6px">📋 Sheets</button>
   <button onclick="richEmbedIframe('k-edit-content')" title="הטמע iframe" style="font-size:11px;padding:0 6px">⊞ Embed</button>
+  <button onclick="toggleKbPreview('k-edit-content',this)" title="תצוגה מקדימה — איך זה ייראה בפועל" style="font-size:11px;padding:0 6px">👁 תצוגה</button>
 </div>
-<textarea id="k-edit-content" class="rich-editor" style="min-height:200px;width:100%" oninput="updateKbCharCount('k-edit-content','k-edit-content-counter')"></textarea><div id="k-edit-content-counter" style="margin-top:6px;font-size:11px;font-family:'DM Mono',monospace;text-align:left;color:var(--ice3)"></div></div>
+<textarea id="k-edit-content" class="rich-editor" style="min-height:200px;width:100%" oninput="updateKbCharCount('k-edit-content','k-edit-content-counter')"></textarea><div id="k-edit-content-counter" style="margin-top:6px;font-size:11px;font-family:'DM Mono',monospace;text-align:left;color:var(--ice3)"></div><div id="k-edit-content-preview" style="display:none;margin-top:8px;padding:12px 14px;background:var(--ink2);border:1px solid var(--line2);border-radius:12px;max-height:320px;overflow:auto;direction:rtl"></div></div>
     <div class="field">
       <label class="field-label">מחלקה</label>
       <select id="k-edit-dept" style="width:100%;background:var(--ink3);border:1px solid var(--line2);border-radius:var(--r);padding:11px 15px;font-size:14px;font-family:'Sora',sans-serif;color:var(--ice);direction:rtl">
