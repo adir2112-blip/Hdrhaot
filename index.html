@@ -2493,7 +2493,7 @@ input::placeholder, textarea::placeholder { color: var(--ice4); }
   <button onclick="richEmbedSheets('k-content')" title="הטמע Google Sheets" style="font-size:11px;padding:0 6px">📋 Sheets</button>
   <button onclick="richEmbedIframe('k-content')" title="הטמע iframe" style="font-size:11px;padding:0 6px">⊞ Embed</button>
 </div>
-<textarea id="k-content" class="rich-editor" placeholder="הכנס כאן את תוכן הידע..." style="min-height:160px"></textarea></div>
+<textarea id="k-content" class="rich-editor" placeholder="הכנס כאן את תוכן הידע..." style="min-height:160px" oninput="updateKbCharCount('k-content','k-content-counter')"></textarea><div id="k-content-counter" style="margin-top:6px;font-size:11px;font-family:'DM Mono',monospace;text-align:left;color:var(--ice3)"></div></div>
               <div class="field">
                 <label class="field-label">העלה קובץ PDF / Word (אופציונלי)</label>
                 <div style="background:var(--gold-bg);border:1.5px dashed var(--gold-line);border-radius:14px;padding:1.5rem;text-align:center">
@@ -4610,6 +4610,7 @@ async function extractKnowledgeFile(input){
       txt = _lines.join('\n');
     }
     document.getElementById('k-content').value=txt;
+    updateKbCharCount('k-content','k-content-counter');
     if(!document.getElementById('k-title').value){
       document.getElementById('k-title').value=file.name.replace(/[.][^.]+$/,'').replace(/[-_]/g,' ');
     }
@@ -4639,6 +4640,7 @@ async function saveKnowledgeArticle(){
   S_knowledge.unshift(data);
   document.getElementById('k-title').value='';
   document.getElementById('k-content').value='';
+  updateKbCharCount('k-content','k-content-counter');
   document.getElementById('k-file-status').style.display='none';
   msg.textContent='נשמר!'; msg.style.color='var(--ok)';
   setTimeout(()=>{msg.style.display='none';showKnowledgePanel('articles');},1200);
@@ -4659,6 +4661,7 @@ function editKnowledgeArticle(id){
   if(contentEl){
     // Store original for reference (don't actually replace - user sees full content)
     contentEl.value = rawContent;
+    updateKbCharCount('k-edit-content','k-edit-content-counter');
   }
   if(deptEl) deptEl.value=item.dept||'כללי';
   // Folder list may not be loaded yet if the library tab was never opened
@@ -10746,6 +10749,29 @@ function richBullet(areaId) {
   ta.focus();
 }
 
+// Live char counter for the knowledge editors. Counts what the AI actually
+// reads — images and embeds are stripped to short placeholders before the
+// context is sent (see buildKnowledgeContext), so we mirror that here.
+// Budget = 60,000 chars shared across matching articles; the single best
+// match is read in full up to the ~100,000-Hebrew-char request ceiling.
+function updateKbCharCount(taId, counterId){
+  var ta=document.getElementById(taId||'k-content');
+  var el=document.getElementById(counterId||'k-content-counter');
+  if(!ta||!el) return;
+  var clean=(ta.value||'')
+    .replace(/!\[.*?\]\(data:image[^)]+\)/g,'[תמונה]')
+    .replace(/!\[.*?\]\(https?:[^)]+\)/g,'[תמונה]')
+    .replace(/\[EMBED\][\s\S]*?\[\/EMBED\]/g,'[תוכן מוטמע]');
+  var n=clean.length;
+  if(n===0){ el.textContent=''; return; }
+  var BUDGET=60000, CEIL=100000, color, note;
+  if(n<=BUDGET){ color='var(--ice3)'; note='✓ הסוכן קורא את כל התוכן'; }
+  else if(n<=CEIL){ color='#E0A000'; note='△ נקרא במלואו רק אם זה המאמר הכי רלוונטי לשאלה — אחרת ייחתך. מומלץ לפצל'; }
+  else { color='var(--danger)'; note='✕ חורג מהמגבלה — הסוכן עלול לא לקרוא. פצל למספר מאמרים'; }
+  el.style.color=color;
+  el.textContent=n.toLocaleString('en-US')+' / '+BUDGET.toLocaleString('en-US')+' תווים (לקריאת ה-AI) · '+note;
+}
+
 async function richFileUpload(areaId){
   var inp=document.createElement('input');
   inp.type='file';
@@ -15460,7 +15486,7 @@ function renderManagersDiscipline(){
   <button onclick="richEmbedSheets('k-edit-content')" title="הטמע Google Sheets" style="font-size:11px;padding:0 6px">📋 Sheets</button>
   <button onclick="richEmbedIframe('k-edit-content')" title="הטמע iframe" style="font-size:11px;padding:0 6px">⊞ Embed</button>
 </div>
-<textarea id="k-edit-content" class="rich-editor" style="min-height:200px;width:100%"></textarea></div>
+<textarea id="k-edit-content" class="rich-editor" style="min-height:200px;width:100%" oninput="updateKbCharCount('k-edit-content','k-edit-content-counter')"></textarea><div id="k-edit-content-counter" style="margin-top:6px;font-size:11px;font-family:'DM Mono',monospace;text-align:left;color:var(--ice3)"></div></div>
     <div class="field">
       <label class="field-label">מחלקה</label>
       <select id="k-edit-dept" style="width:100%;background:var(--ink3);border:1px solid var(--line2);border-radius:var(--r);padding:11px 15px;font-size:14px;font-family:'Sora',sans-serif;color:var(--ice);direction:rtl">
