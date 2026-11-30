@@ -10686,31 +10686,45 @@ function formatContent(raw){
 }
 
 /* ── Rich Editor Helpers ── */
-function richCmd(areaId, cmd) {
+// Wrap the selection with open/close markers WITHOUT ever letting the markers
+// straddle a line break or swallow a line marker — formatContent renders
+// line-by-line, so an opening tag on one line and its closing tag on the next
+// would show up raw (e.g. "[size:large]▸ בדיקה\n[/size]"). So we wrap each
+// selected line on its own, keeping any leading ▸/#…/•/- marker and trailing
+// whitespace outside the tags.
+function richWrap(areaId, open, close) {
   const ta = document.getElementById(areaId);
   if (!ta) return;
   const start = ta.selectionStart, end = ta.selectionEnd;
   const sel = ta.value.substring(start, end);
-  let openTag = '', closeTag = '';
-  if (cmd === 'bold') { openTag = '**'; closeTag = '**'; }
-  else if (cmd === 'italic') { openTag = '_'; closeTag = '_'; }
-  else if (cmd === 'underline') { openTag = '<u>'; closeTag = '</u>'; }
-  else return;
-
-  const text = openTag + sel + closeTag;
-  ta.value = ta.value.slice(0, start) + text + ta.value.slice(end);
-  if (sel) {
-    // Text was selected — keep the now-wrapped text selected, so it's
-    // clear what changed and the user can immediately type over it.
-    ta.selectionStart = start + openTag.length;
-    ta.selectionEnd = start + openTag.length + sel.length;
-  } else {
-    // Nothing selected — no placeholder text to type over/delete. Just
-    // place the cursor between the markers so typing starts right there.
-    ta.selectionStart = ta.selectionEnd = start + openTag.length;
+  if (!sel) {
+    // Nothing selected — drop in a placeholder and select it to type over.
+    const text = open + 'טקסט' + close;
+    ta.value = ta.value.slice(0, start) + text + ta.value.slice(end);
+    ta.selectionStart = start + open.length;
+    ta.selectionEnd = start + open.length + 'טקסט'.length;
+    ta.focus();
+    updateKbCharCount(areaId, areaId + '-counter');
+    return;
   }
+  const wrapped = sel.split('\n').map(function (ln) {
+    if (!ln.trim()) return ln; // blank line — leave as-is
+    const lead = (ln.match(/^(\s*(?:▸ |#{1,6} |• |- )?)/) || [''])[0];
+    const trail = (ln.match(/\s*$/) || [''])[0];
+    const core = ln.slice(lead.length, ln.length - trail.length);
+    return core ? (lead + open + core + close + trail) : ln;
+  }).join('\n');
+  ta.value = ta.value.slice(0, start) + wrapped + ta.value.slice(end);
+  ta.selectionStart = start;
+  ta.selectionEnd = start + wrapped.length;
   ta.focus();
   updateKbCharCount(areaId, areaId + '-counter');
+}
+
+function richCmd(areaId, cmd) {
+  if (cmd === 'bold') return richWrap(areaId, '**', '**');
+  if (cmd === 'italic') return richWrap(areaId, '_', '_');
+  if (cmd === 'underline') return richWrap(areaId, '<u>', '</u>');
 }
 
 // Ctrl+B / Ctrl+I / Ctrl+U keyboard shortcuts for the rich article editor
@@ -10899,12 +10913,7 @@ function richInsert(areaId, text) {
 
 function richFontSize(areaId, size) {
   if (!size) return;
-  const map = { small: '@@small@@', normal: '@@normal@@', large: '@@large@@', xlarge: '@@xlarge@@' };
-  const ta = document.getElementById(areaId);
-  if (!ta) return;
-  const start = ta.selectionStart, end = ta.selectionEnd;
-  const sel = ta.value.substring(start, end) || 'טקסט';
-  richInsert(areaId, '[size:' + size + ']' + sel + '[/size]');
+  richWrap(areaId, '[size:' + size + ']', '[/size]');
 }
 
 // Size presets offered when inserting an image — {N} suffix on the
