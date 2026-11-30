@@ -2496,9 +2496,9 @@ input::placeholder, textarea::placeholder { color: var(--ice4); }
 </div>
 <textarea id="k-content" class="rich-editor" placeholder="הכנס כאן את תוכן הידע..." style="min-height:160px" oninput="updateKbCharCount('k-content','k-content-counter')"></textarea><div id="k-content-counter" style="margin-top:6px;font-size:11px;font-family:'DM Mono',monospace;text-align:left;color:var(--ice3)"></div><div id="k-content-preview" style="display:none;margin-top:8px;padding:12px 14px;background:var(--ink2);border:1px solid var(--line2);border-radius:12px;max-height:320px;overflow:auto;direction:rtl"></div></div>
               <div class="field">
-                <label class="field-label">העלה קובץ PDF / Word (אופציונלי)</label>
+                <label class="field-label">העלה קובץ PDF / Word / PowerPoint (אופציונלי)</label>
                 <div style="background:var(--gold-bg);border:1.5px dashed var(--gold-line);border-radius:14px;padding:1.5rem;text-align:center">
-                  <label style="cursor:pointer"><input type="file" id="k-file-upload" accept=".pdf,.docx,.doc" style="display:none" onchange="extractKnowledgeFile(this)"><span class="btn btn-outline btn-sm">📂 בחר קובץ</span></label>
+                  <label style="cursor:pointer"><input type="file" id="k-file-upload" accept=".pdf,.docx,.doc,.pptx" style="display:none" onchange="extractKnowledgeFile(this)"><span class="btn btn-outline btn-sm">📂 בחר קובץ</span></label>
                   <div id="k-file-status" style="display:none;margin-top:8px;font-size:12px;color:var(--gold);font-family:'DM Mono',monospace"></div>
                 </div>
               </div>
@@ -4474,6 +4474,93 @@ async function extractKnowledgeFile(input){
         const p=await pdf.getPage(i);
         const c=await p.getTextContent();
         txt+=c.items.map(s=>s.str).join(' ')+' ';
+      }
+    } else if(ext==='pptx'){
+      // PPTX = zip of per-slide XML (ppt/slides/slideN.xml). Pull each slide's
+      // title placeholder, body paragraphs and tables, and emit the app's own
+      // rich markup (## heading, • bullet, ─ separator) so formatContent renders
+      // it the same as hand-authored content. No text layer tricks — real text.
+      const ab=await file.arrayBuffer();
+      const _zip=await JSZip.loadAsync(ab);
+      const _slideNames=Object.keys(_zip.files)
+        .filter(function(n){ return /^ppt\/slides\/slide\d+\.xml$/.test(n); })
+        .sort(function(a,b){
+          var na=parseInt(a.match(/slide(\d+)\.xml$/)[1],10);
+          var nb=parseInt(b.match(/slide(\d+)\.xml$/)[1],10);
+          return na-nb;
+        });
+      function _pptDec(s){
+        return (s||'')
+          .replace(/<a:br\s*\/?>/g,' ')
+          .replace(/<[^>]+>/g,'')
+          .replace(/&#x([0-9a-fA-F]+);/g,function(_,h){return String.fromCodePoint(parseInt(h,16));})
+          .replace(/&#(\d+);/g,function(_,d){return String.fromCodePoint(parseInt(d,10));})
+          .replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&apos;/g,"'").replace(/&amp;/g,'&');
+      }
+      function _pptParas(xml){
+        var out=[];
+        var pm=xml.match(/<a:p\b[\s\S]*?<\/a:p>/g)||[];
+        for(var i=0;i<pm.length;i++){
+          var tm=pm[i].match(/<a:t>[\s\S]*?<\/a:t>/g)||[];
+          var line=tm.map(function(t){ return _pptDec(t.replace(/^<a:t>/,'').replace(/<\/a:t>$/,'')); }).join('');
+          line=line.replace(/\s+/g,' ').trim();
+          if(line) out.push(line);
+        }
+        return out;
+      }
+      // Largest font size (in hundredths of a point) inside a shape. Designed
+      // decks rarely use title placeholders — the slide's biggest text box is
+      // its title, so the largest size on a slide marks the heading.
+      function _pptMaxSz(xml){
+        var szs=(xml.match(/\bsz="(\d+)"/g)||[]).map(function(s){ return parseInt(s.replace(/\D/g,''),10); });
+        return szs.length?Math.max.apply(null,szs):0;
+      }
+      var _lines=[];
+      var _firstTitle='';
+      for(var sIdx=0;sIdx<_slideNames.length;sIdx++){
+        var sx=await _zip.file(_slideNames[sIdx]).async('string');
+        // Slide-wide largest font size, to pick out the one title per slide.
+        var _slideMax=0;
+        var _spAll=sx.match(/<p:sp\b[\s\S]*?<\/p:sp>/g)||[];
+        for(var z=0;z<_spAll.length;z++){ var mz=_pptMaxSz(_spAll[z]); if(mz>_slideMax) _slideMax=mz; }
+        var _headingUsed=false;
+        var re=/<p:sp\b[\s\S]*?<\/p:sp>|<a:tbl\b[\s\S]*?<\/a:tbl>/g, m;
+        var _slideLines=[];
+        while((m=re.exec(sx))){
+          var blk=m[0];
+          if(blk.indexOf('<a:tbl')===0){
+            var rows=blk.match(/<a:tr\b[\s\S]*?<\/a:tr>/g)||[];
+            for(var r=0;r<rows.length;r++){
+              var cells=rows[r].match(/<a:tc\b[\s\S]*?<\/a:tc>/g)||[];
+              var cellTexts=cells.map(function(c){ return _pptParas(c).join(' '); }).filter(function(x){ return x; });
+              if(cellTexts.length) _slideLines.push('• '+cellTexts.join(' | '));
+            }
+            continue;
+          }
+          var isSub=/<p:ph\b[^>]*type="subTitle"/.test(blk);
+          var isPhTitle=/<p:ph\b[^>]*type="(?:ctrTitle|title)"/.test(blk);
+          var ps=_pptParas(blk);
+          if(!ps.length) continue;
+          var isTitle=!_headingUsed && (isPhTitle || (_slideMax>=2000 && _pptMaxSz(blk)===_slideMax));
+          if(isTitle){
+            _headingUsed=true;
+            if(!_firstTitle) _firstTitle=ps.join(' ');
+            _slideLines.push('## '+ps.join(' '));
+          } else if(isSub){
+            for(var k=0;k<ps.length;k++) _slideLines.push(ps[k]);
+          } else if(ps.length>1){
+            for(var k2=0;k2<ps.length;k2++) _slideLines.push('• '+ps[k2]);
+          } else {
+            _slideLines.push(ps[0]);
+          }
+        }
+        if(!_slideLines.length) continue;
+        if(_lines.length){ _lines.push(''); _lines.push('────────'); _lines.push(''); }
+        for(var li=0;li<_slideLines.length;li++) _lines.push(_slideLines[li]);
+      }
+      txt=_lines.join('\n').replace(/\n{3,}/g,'\n\n').trim();
+      if(_firstTitle && !document.getElementById('k-title').value){
+        document.getElementById('k-title').value=_firstTitle;
       }
     } else {
       const ab=await file.arrayBuffer();
