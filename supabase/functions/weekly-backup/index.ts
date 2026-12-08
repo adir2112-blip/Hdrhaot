@@ -23,9 +23,16 @@ Deno.serve(async () => {
   const tables = ['agents','briefings','controls','knowledge_base','kb_folders','discipline','ai_feedback','kb_comments']
   const backup: Record<string, any[]> = {}
 
+  // Security 26: PINs (plain or hashed) never leave the database in the backup mail.
+  const SECRET_COLUMNS: Record<string, string[]> = { agents: ['pin', 'pin_hash'] }
   for (const table of tables) {
     const { data } = await sb.from(table).select('*')
-    backup[table] = data || []
+    const drop = SECRET_COLUMNS[table] || []
+    backup[table] = (data || []).map((row: Record<string, unknown>) => {
+      const r = { ...row }
+      for (const c of drop) delete r[c]
+      return r
+    })
   }
 
   const now = new Date().toLocaleDateString('he-IL')

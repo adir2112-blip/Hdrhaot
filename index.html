@@ -17,7 +17,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@300;400;500;600;700;800&family=Outfit:wght@300;400;500;600;700;800;900&family=Space+Mono:wght@400;700&family=DM+Mono:wght@400;500&family=Playfair+Display:ital,wght@0,400;0,500;1,400&display=swap" rel="stylesheet">
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/mammoth@1.6.0/mammoth.browser.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
@@ -3703,7 +3703,57 @@ let S={
   agents:[],
   briefings:[],
   agent:null,active:null,answers:[],score:0,eq:[],cur:{},filterDept:'all',
+  agentToken:null,
 };
+
+/* ── AGENT SESSION (security 26) ──
+   verify_agent_pin_v2 / agent_start_session_nopin return a random token
+   (valid 12h, kept in memory only). Every agent read/write of private data
+   goes through agent_* RPCs and edge functions that take this token and only
+   touch the logged-in agent's own entry. */
+function agentDeviceId(){
+  // Random id of this browser. A browser that already logged in as an agent
+  // is not blocked by a PIN lock someone else triggered (see migration).
+  try{
+    let d=localStorage.getItem('hd_device_id');
+    if(!d||!/^[0-9a-f]{64}$/.test(d)){
+      const b=new Uint8Array(32); crypto.getRandomValues(b);
+      d=Array.from(b,x=>x.toString(16).padStart(2,'0')).join('');
+      localStorage.setItem('hd_device_id',d);
+    }
+    return d;
+  }catch(e){ return null; }
+}
+function agentSessionExpired(){
+  if(!S.agent) return;
+  alert('⏱ פג תוקף הכניסה — יש להיכנס שוב עם הקוד');
+  logoutAgent();
+}
+async function agentRpc(fn,args){
+  const res=await _sb.rpc(fn,Object.assign({p_token:S.agentToken||null},args||{}));
+  if(res.error && /agent_session_invalid/.test(res.error.message||'')) agentSessionExpired();
+  return res;
+}
+// ai-proxy: managers are recognised by their login; agents send their token.
+function aiInvoke(opts){
+  const o=Object.assign({},opts||{});
+  if(S.agentToken) o.headers=Object.assign({},o.headers||{},{'x-agent-token':S.agentToken});
+  return _sb.functions.invoke('ai-proxy',o);
+}
+// Every column of briefings except completions (anon may not read those).
+const BRIEFING_PUBLIC_COLS='id,title,content,questions,targetDepts,publishedAt,weekDate,deadline,featured,refresh_requested,reverse_mode,is_active,manager_email';
+const AGENT_COLS='id,name,depts,has_pin,last_login,active,phone,is_active';
+// Managers add agents without ever sending the PIN to a readable column:
+// insert the row, then set the PIN through set_agent_pin (stored hashed).
+async function insertAgentRow(row,pin){
+  const r=Object.assign({},row); delete r.pin;
+  const res=await _sb.from('agents').insert(r).select(AGENT_COLS).single();
+  if(res.error||!pin) return res;
+  const pinRes=await _sb.rpc('set_agent_pin',{p_agent_id:res.data.id,p_pin:pin});
+  if(pinRes.error) return {data:res.data,error:pinRes.error};
+  res.data.has_pin=true;
+  return res;
+}
 
 /* DB helpers */
 // id_number (ID card number) is deliberately excluded here — anon (agents,
@@ -3711,7 +3761,7 @@ let S={
 // database level, and this shared list is loaded for everyone. Admin
 // screens that need it fetch it on demand instead (openEditIdNumber).
 async function dbAgents(){
-  const {data,error}=await _sb.from('agents').select('id,name,depts,has_pin,last_login,active,phone,is_active').order('id');
+  const {data,error}=await _sb.from('agents').select(AGENT_COLS).order('id');
   if(error){console.error('agents load',error);return[];}
   return (data||[]).map(a=>{
     try{
@@ -3726,7 +3776,15 @@ async function dbAgents(){
   }).filter(a=>mgrSeesAgent(a));
 }
 async function dbBriefings(){
-  const {data,error}=await _sb.from('briefings').select('*').order('id');
+  let data,error;
+  if(S.agent && S.agentToken && !_adminUnlocked){
+    // Agent: own completions in full, other agents' scores only.
+    ({data,error}=await agentRpc('agent_briefings'));
+  } else {
+    // Managers (signed in) read everything; anonymous visitors get no completions.
+    const {data:{session}}=await _sb.auth.getSession();
+    ({data,error}=await _sb.from('briefings').select(session?'*':BRIEFING_PUBLIC_COLS).order('id'));
+  }
   if(error){console.error('briefings load',error);return[];}
   // parse JSON fields
   return (data||[]).map(b=>{
@@ -3760,7 +3818,7 @@ function showLoading(on){
 function ini(n){return n.split(' ').map(w=>w[0]).join('').slice(0,2);}
 function col(id){return AV_COLORS[(id-1)%AV_COLORS.length];}
 function now(){const n=new Date();return`${n.getDate()}/${n.getMonth()+1}/${n.getFullYear()} ${String(n.getHours()).padStart(2,'0')}:${String(n.getMinutes()).padStart(2,'0')}`;}
-function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 
 // AI-generated MCQs tend to place the correct option first; shuffle so its
 // position is actually random, keeping .correct pointed at the right text.
@@ -4217,9 +4275,8 @@ async function addAgentFromPanel(){
   if(!mgrEdits(depts)){ alert('⛔ יש לבחור לפחות מחלקה אחת מהמחלקות שמשויכות אליך.'); return; }
   const phone2 = document.getElementById('new-agent-phone2')?.value?.trim()||'';
   const row = {name, depts:JSON.stringify(depts)};
-  if(pin) row.pin = pin;
   if(phone2) row.phone = phone2;
-  const {data,error} = await _sb.from('agents').insert(row).select().single();
+  const {data,error} = await insertAgentRow(row, pin);
   if(error){ alert('שגיאה: '+error.message); return; }
   data.depts = depts;
   S.agents.push(data);
@@ -4469,7 +4526,7 @@ async function extractKnowledgeFile(input){
     if(ext==='pdf'){
       pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
       const ab=await file.arrayBuffer();
-      const pdf=await pdfjsLib.getDocument({data:ab}).promise;
+      const pdf=await pdfjsLib.getDocument({data:ab,isEvalSupported:false}).promise;
       for(let i=1;i<=pdf.numPages;i++){
         const p=await pdf.getPage(i);
         const c=await p.getTextContent();
@@ -5343,7 +5400,7 @@ async function sendKnowledgeChat(mode){
   ];
 
   try{
-    const {data,error:_aiErr}=await _sb.functions.invoke('ai-proxy',{
+    const {data,error:_aiErr}=await aiInvoke({
       body:{
         model:'gpt-4o-mini',
         messages:groqMessages,
@@ -5366,17 +5423,14 @@ async function sendKnowledgeChat(mode){
     const sourceTitles = sourceMatch ? sourceMatch[1].split('|').map(s=>s.trim()) : [];
     const ans = rawAns.replace(/\nSOURCE:.+$/m,'').trim();
     // Track AI usage — include answer
-    if(S.agent){
-      _sb.from('ai_usage').insert({
-        agent_id: S.agent.id,
-        agent_name: S.agent.name,
-        dept: (S.agent.depts||[])[0]||'כללי',
-        question: q ? q.slice(0,300) : '',
-        answer: ans ? ans.slice(0,1000) : ''
-      }).select('id').single().then(function(res){
+    if(S.agent && S.agentToken){
+      agentRpc('agent_log_ai_usage',{
+        p_question: q ? q.slice(0,300) : '',
+        p_answer: ans ? ans.slice(0,1000) : ''
+      }).then(function(res){
         // Store usage ID in context for V/X update
         if(res.data && _aiAnswerContext[thinkingId]){
-          _aiAnswerContext[thinkingId].usageId = res.data.id;
+          _aiAnswerContext[thinkingId].usageId = res.data;
         }
       });
     }
@@ -5530,11 +5584,11 @@ function showFullAnswer(el){
     '</div>'+
     '<div style="padding:6px 20px 4px;background:rgba(36,31,61,0.03);flex-shrink:0">'+
       '<div style="font-size:10px;color:var(--ice3);margin-bottom:3px">❓ שאלה:</div>'+
-      '<div style="font-size:13px;color:var(--ice);direction:rtl">'+(r.question||'—')+'</div>'+
+      '<div style="font-size:13px;color:var(--ice);direction:rtl">'+esc(r.question||'—')+'</div>'+
     '</div>'+
     '<div style="overflow-y:auto;padding:16px 20px">'+
       '<div style="font-size:10px;color:var(--ice3);margin-bottom:6px">🤖 תשובה:</div>'+
-      '<div style="font-size:14px;color:var(--ice2);line-height:1.8;direction:rtl;white-space:pre-wrap">'+(r.answer||'')+'</div>'+
+      '<div style="font-size:14px;color:var(--ice2);line-height:1.8;direction:rtl;white-space:pre-wrap">'+esc(r.answer||'')+'</div>'+
     '</div>'+
     '<div style="padding:12px 20px;border-top:1px solid var(--line);flex-shrink:0">'+
       '<button onclick="document.getElementById(\'agent-questions-modal\') ? null : null; document.getElementById(\'full-answer-modal\').remove();" style="background:rgba(116,105,166,0.1);border:1px solid rgba(116,105,166,0.25);color:var(--gold);border-radius:12px;padding:8px 20px;cursor:pointer;font-size:13px;font-family:Sora,sans-serif">← חזרה לרשימה</button>'+
@@ -5551,9 +5605,8 @@ function markAnswerCorrect(msgId, correct){
 
   var ctx=_aiAnswerContext[msgId]||{};
 
-  // Update ai_usage via msg_id (async — will complete eventually)
-  _sb.from('ai_usage').update({is_correct:correct}).eq('agent_id', S.agent ? S.agent.id : -1)
-    .order('created_at',{ascending:false}).limit(1).then(function(){});
+  // (ai_usage has no is_correct column — the old update here never wrote
+  // anything; the V/X mark is kept in ai_feedback below.)
 
   // Update is_correct in existing ai_feedback row by msg_id
   _sb.from('ai_feedback').update({is_correct:correct}).eq('msg_id',String(msgId)).then(function(res){
@@ -5841,19 +5894,19 @@ function aiFeedbackCardHtml(item){
       handledLine +
       '<div style="background:rgba(255,255,255,0.6);border-radius:10px;padding:10px 14px;margin-bottom:8px;border:1px solid rgba(0,0,0,0.06)">' +
         '<div style="font-size:10px;font-weight:700;color:#888;text-transform:uppercase;letter-spacing:0.08em;margin-bottom:4px">❓ שאלת הנציג</div>' +
-        '<div style="font-size:14px;color:#1A1814;line-height:1.6">'+(item.question||'—')+'</div>' +
+        '<div style="font-size:14px;color:#1A1814;line-height:1.6">'+esc(item.question||'—')+'</div>' +
       '</div>' +
       '<div style="background:'+(item.rating<=2?'rgba(196,59,54,0.06)':'rgba(255,255,255,0.4)')+';border-radius:10px;padding:10px 14px;border:1px solid rgba(0,0,0,0.06);margin-bottom:'+(item.reason||item.agent_answer?'8px':'0')+'">' +
         '<div style="font-size:10px;font-weight:700;color:#888;text-transform:uppercase;letter-spacing:0.08em;margin-bottom:4px">🤖 תשובת AI</div>' +
-        '<div style="font-size:13px;color:#2A2520;line-height:1.7">'+(item.answer||'—').slice(0,400)+(item.answer&&item.answer.length>400?'…':'')+'</div>' +
+        '<div style="font-size:13px;color:#2A2520;line-height:1.7">'+esc((item.answer||'—').slice(0,400))+(item.answer&&item.answer.length>400?'…':'')+'</div>' +
       '</div>' +
       (item.reason ? '<div style="background:rgba(184,113,15,0.1);border-radius:10px;padding:10px 14px;border:1px solid rgba(184,113,15,0.3);margin-bottom:8px">' +
         '<div style="font-size:10px;font-weight:700;color:#7469A6;text-transform:uppercase;letter-spacing:0.08em;margin-bottom:4px">⚠️ סיבת הדירוג</div>' +
-        '<div style="font-size:13px;color:#2A2520;line-height:1.7">'+item.reason+'</div>' +
+        '<div style="font-size:13px;color:#2A2520;line-height:1.7">'+esc(item.reason)+'</div>' +
       '</div>' : '') +
       (item.agent_answer ? '<div style="background:rgba(14,156,124,0.1);border-radius:10px;padding:10px 14px;border:1px solid rgba(14,156,124,0.3)">' +
         '<div style="font-size:10px;font-weight:700;color:#0E9C7C;text-transform:uppercase;letter-spacing:0.08em;margin-bottom:4px">✅ תשובת הנציג</div>' +
-        '<div style="font-size:13px;color:#2A2520;line-height:1.7;font-weight:600">'+item.agent_answer+'</div>' +
+        '<div style="font-size:13px;color:#2A2520;line-height:1.7;font-weight:600">'+esc(item.agent_answer)+'</div>' +
       '</div>' : '') +
     '</div>';
 }
@@ -5998,7 +6051,7 @@ function showPinModal(id){
   const sid=String(id);
   const a=S.agents.find(x=>String(x.id)===sid);
   if(!a){console.error('showPinModal: agent not found, id=',id,'agents=',S.agents.map(x=>x.id));return;}
-  if(!a.has_pin){selectAgent(sid);return;}
+  if(!a.has_pin){startNoPinSession(sid);return;}
   _pinAgentId=id;_pinVal='';
   document.getElementById('pin-agent-name').textContent=a.name;
   document.getElementById('pin-error').style.display='none';
@@ -6050,10 +6103,10 @@ async function pinConfirm(){
   _pinConfirming=true;
   try{
     // Server-side lockout: 3 wrong PINs lock the agent for 15 minutes.
-    const {data:res,error}=await _sb.rpc('verify_agent_pin_v2',{p_agent_id:a.id,p_pin:_pinVal});
-    if(!error && res && res.ok){
+    const {data:res,error}=await _sb.rpc('verify_agent_pin_v2',{p_agent_id:a.id,p_pin:_pinVal,p_device:agentDeviceId()});
+    if(!error && res && res.ok && res.token){
       closePinModal();
-      selectAgent(sid);
+      selectAgent(sid,res.token);
     } else {
       const errEl=document.getElementById('pin-error');
       if(res && res.locked){
@@ -6087,11 +6140,10 @@ async function addAgent(){
   const phoneRaw=document.getElementById('new-agent-phone')?.value?.trim()||'';
   const idRaw=document.getElementById('new-agent-idnumber')?.value?.trim()||'';
   const row={name,depts:JSON.stringify(depts)};
-  if(pinRaw) row.pin=pinRaw;
   if(phoneRaw) row.phone=phoneRaw;
   if(idRaw) row.id_number=idRaw;
   await logManagerAction('הוספת נציג', 'שם: '+name+' | מחלקות: '+depts.join(', '));
-  const {data,error}=await _sb.from('agents').insert(row).select().single();
+  const {data,error}=await insertAgentRow(row, pinRaw);
   if(error){alert('שגיאה בהוספת נציג: '+error.message);return;}
   data.depts=depts;
   S.agents.push(data);
@@ -6116,10 +6168,9 @@ async function importFromExcel(input){
     if(S.agents.find(a=>a.name===name)){skipped++;continue;}
     const depts=dept?[dept]:[];
     const row={name,depts:JSON.stringify(depts)};
-    if(pin&&/^\d{4}$/.test(pin)) row.pin=pin;
     if(phone) row.phone=phone;
     if(id_number) row.id_number=id_number;
-    const {data,error}=await _sb.from('agents').insert(row).select().single();
+    const {data,error}=await insertAgentRow(row, (pin&&/^\d{4}$/.test(pin))?pin:null);
     if(!error){data.depts=depts;S.agents.push(data);added++;}
     else skipped++;
   }
@@ -6256,7 +6307,7 @@ async function extractFromFile(input){
       // Use PDF.js to extract text
       pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
       const ab=await file.arrayBuffer();
-      const pdf=await pdfjsLib.getDocument({data:ab}).promise;
+      const pdf=await pdfjsLib.getDocument({data:ab,isEvalSupported:false}).promise;
       const pages=[];
       for(let i=1;i<=pdf.numPages;i++){
         const page=await pdf.getPage(i);
@@ -6330,7 +6381,7 @@ important = מה הכי חשוב לדעת
 forbidden = מה אסור להגיד/לעשות  
 todo = מה צריך לעשות`;
 
-    const {data,error:_aiErr}=await _sb.functions.invoke('ai-proxy',{
+    const {data,error:_aiErr}=await aiInvoke({
       body:{model:'gpt-4o-mini',messages:[{role:'user',content:prompt}],temperature:0.3,max_tokens:2000,response_format:{type:'json_object'}}
     });
     if(_aiErr) throw _aiErr;
@@ -6381,7 +6432,7 @@ ${numQ} שאלות בעברית, 4 אפשרויות לכל שאלה, correct=א�
 כותרת: ${title}
 תוכן: ${content}
 צור בדיוק ${numQ} שאלות.`;
-    const {data,error:_aiErr}=await _sb.functions.invoke('ai-proxy',{
+    const {data,error:_aiErr}=await aiInvoke({
       body:{model:'gpt-4o-mini',messages:[{role:'user',content:prompt}],temperature:0.3,max_tokens:3000,response_format:{type:'json_object'}}
     });
     if(_aiErr) throw _aiErr;
@@ -6529,12 +6580,19 @@ function renderAgentLogin(){
     const g=agentGroup(a);
     return`<div class="agent-pick" onclick="showPinModal('${a.id}')">
       <div class="av" style="width:46px;height:46px;margin:0 auto;background:${c.bg};color:${c.c};font-size:14px">${ini(a.name)}</div>
-      <div class="agent-pick-name">${a.name}</div>
+      <div class="agent-pick-name">${esc(a.name)}</div>
       ${g?`<div style="font-size:10px;color:var(--gold);font-family:'DM Mono',monospace;margin-top:4px">${g}</div>`:''}
     </div>`;
   }).join('');
 }
-async function selectAgent(id){
+async function startNoPinSession(sid){
+  const {data:res,error}=await _sb.rpc('agent_start_session_nopin',{p_agent_id:Number(sid)});
+  if(error||!res||!res.ok||!res.token){ alert('שגיאה בכניסה — נסה שוב'); return; }
+  selectAgent(sid,res.token);
+}
+async function selectAgent(id,token){
+  if(!token){ alert('שגיאה בכניסה — נסה שוב'); return; }
+  S.agentToken=token;
   const sid=String(id);
   S.agent=S.agents.find(a=>String(a.id)===sid);
   if(!S.agent){
@@ -6553,7 +6611,7 @@ async function selectAgent(id){
   // Save last login timestamp
   const loginTs=now();
   S.agent.last_login=loginTs;
-  await _sb.rpc('mark_agent_login',{p_agent_id:S.agent.id,p_login_ts:loginTs});
+  await agentRpc('agent_mark_login',{p_login_ts:loginTs});
   // Track login history + daily activity pulse
   recordAgentActivity();
   S.briefings=await dbBriefings();
@@ -6565,26 +6623,9 @@ async function selectAgent(id){
 }
 // Records one login_history entry per day per agent (no overload)
 async function recordAgentActivity(){
-  if(!S.agent) return;
-  const today = new Date().toISOString().slice(0,10); // YYYY-MM-DD
-  const agentId = S.agent.id;
-
-  // Check if already logged today
-  const {data:existing} = await _sb.from('login_history')
-    .select('id')
-    .eq('agent_id', agentId)
-    .gte('login_at', today+'T00:00:00')
-    .lte('login_at', today+'T23:59:59')
-    .limit(1);
-
-  if(existing && existing.length > 0) return; // already logged today
-
-  _sb.from('login_history').insert({
-    agent_id: agentId,
-    agent_name: S.agent.name,
-    dept: (S.agent.depts||[])[0]||'כללי',
-    login_at: new Date().toISOString()
-  }).then(()=>{});
+  if(!S.agent||!S.agentToken) return;
+  // Server-side: at most one row per agent per (UTC) day, own agent only.
+  agentRpc('agent_record_activity').then(()=>{});
 }
 
 // Call activity pulse on user interactions (pages navigation)
@@ -6813,6 +6854,7 @@ function renderAchievements(){
 function logoutAgent(){
   ttsStop();
   S.agent=null;
+  S.agentToken=null;
   document.getElementById('agent-login').style.display='block';
   document.getElementById('agent-briefings').style.display='none';
   document.getElementById('agent-flow').style.display='none';
@@ -7168,30 +7210,15 @@ async function submitQuiz(){
     const briefingId=S.active.id;
     const _agId=String(S.agent.id);
 
-    // קריטי: קרא את completions העדכני ביותר מה-DB, לא מהזיכרון המקומי
-    // כי נציג אחר יכול לכתוב בין הטעינה הראשונית לרגע הזה
-    const {data:freshRow,error:fetchErr}=await _sb.from('briefings').select('completions').eq('id',briefingId).single();
-    if(fetchErr) throw fetchErr;
-    let freshCompletions={};
-    try{ freshCompletions = freshRow.completions ? (typeof freshRow.completions==='string'?JSON.parse(freshRow.completions):freshRow.completions) : {}; }
-    catch(e){ freshCompletions={}; }
-
+    // Saved server-side (agent_save_completion): row-locked merge of this
+    // agent's own entry only; history of earlier attempts is kept there.
     const _answerRecord=S.active.questions.map((q,i)=>({q:q.q,options:q.options,correct:q.correct,hint:q.hint,chosen:S.answers[i]}));
-    const prevComp=freshCompletions[_agId];
-    const histKey='_hist_'+_agId;
-    const prevHist=freshCompletions[histKey]?.history||[];
-    const history=[...prevHist];
-    if(prevComp&&prevComp.score!==undefined) history.push({score:prevComp.score,ts:prevComp.ts});
-
-    // מזג את הרשומה החדשה לתוך הנתונים הטריים — לא לתוך snapshot ישן
-    freshCompletions[_agId]={score:S.score,ts,name:S.agent.name,answers:_answerRecord,history};
-    delete freshCompletions[histKey];
-
-    await _sb.from('briefings').update({completions:JSON.stringify(freshCompletions)}).eq('id',briefingId);
+    const {data:entry,error:saveErr}=await agentRpc('agent_save_completion',{p_briefing_id:briefingId,p_kind:'quiz',p_data:{score:S.score,ts,answers:_answerRecord}});
+    if(saveErr) throw saveErr;
 
     // עדכן גם את העותק המקומי כדי שתצוגות מקומיות יהיו עקביות
     const localB=S.briefings.find(b=>b.id===briefingId);
-    if(localB) localB.completions=freshCompletions;
+    if(localB&&entry){ localB.completions[_agId]=entry; delete localB.completions['_hist_'+_agId]; }
 
     console.log('[Quiz] Auto-saved score (race-safe):', S.score);
   }catch(e){ console.warn('[Quiz] Auto-save failed:', e.message); }
@@ -7203,40 +7230,15 @@ async function signBriefing(){
   const localB=S.briefings.find(b=>b.id===briefingId);
 
   try{
-    // קריטי: קרא completions טרי מה-DB ממש לפני הכתיבה — בדיוק כמו ב-submitQuiz
-    // כי בין submitQuiz ל-signBriefing יכולות לעבור כמה שניות, ונציג אחר יכול לכתוב בינתיים
-    const {data:freshRow,error:fetchErr}=await _sb.from('briefings').select('completions').eq('id',briefingId).single();
-    if(fetchErr) throw fetchErr;
-    let freshCompletions={};
-    try{ freshCompletions = freshRow.completions ? (typeof freshRow.completions==='string'?JSON.parse(freshRow.completions):freshRow.completions) : {}; }
-    catch(e){ freshCompletions={}; }
-
+    // Saved server-side (agent_save_completion) — same entry shape as before.
     const _answerRecord=S.active.questions.map((q,i)=>({q:q.q,options:q.options,correct:q.correct,hint:q.hint,chosen:S.answers[i]}));
-    const prevComp=freshCompletions[_agId];
-    const histKey='_hist_'+_agId;
-    const prevHist=freshCompletions[histKey]?.history||[];
-    const history=[...prevHist];
-    if(prevComp&&prevComp.score!==undefined) history.push({score:prevComp.score,ts:prevComp.ts});
+    const {data:entry,error:saveErr}=await agentRpc('agent_save_completion',{p_briefing_id:briefingId,p_kind:'quiz',p_data:{score:S.score,ts,answers:_answerRecord}});
+    if(saveErr) throw saveErr;
 
-    freshCompletions[_agId]={score:S.score,ts,name:S.agent.name,answers:_answerRecord,history};
-    delete freshCompletions[histKey];
-
-    await _sb.from('briefings').update({completions:JSON.stringify(freshCompletions)}).eq('id',briefingId);
-
-    if(localB){ localB.completions=freshCompletions; localB._needsRefresh=false; }
+    if(localB){ if(entry){ localB.completions[_agId]=entry; delete localB.completions['_hist_'+_agId]; } localB._needsRefresh=false; }
     console.log('[Sign] Saved (race-safe):', S.score);
-
-    // Notify CRM
- // Notify CRM
-sendCRMWebhook({
-    agentId: S.agent.id,
-    agentName: S.agent.name,
-    phone: S.agent.phone || S.agent.mobile || '',
-    briefingId: doc.id,
-    briefingTitle: doc.title,
-    score: score,
-    org: doc.dept || ''
-  });
+    // (The CRM call that used to follow here referenced an undefined `doc`
+    // and never ran; the CRM is notified for תדריכים in signBriefingDoc.)
   }catch(e){ console.warn('[Sign] Save failed:', e.message); }
 
   document.getElementById('sign-btn').style.display='none';
@@ -7382,7 +7384,7 @@ ${content.slice(0,3000)}
   "summary": "משפט אחד קצר על ההבנה הכללית"
 }`;
 
-    const {data,error:_aiErr}=await _sb.functions.invoke('ai-proxy',{
+    const {data,error:_aiErr}=await aiInvoke({
       body:{model:'gpt-4o-mini',messages:[{role:'user',content:prompt}],temperature:0.2,max_tokens:600,response_format:{type:'json_object'}}
     });
     if(_aiErr) throw _aiErr;
@@ -7396,15 +7398,15 @@ ${content.slice(0,3000)}
     resultEl.innerHTML=`
       <div style="text-align:center;margin-bottom:16px;padding:20px;background:#fff;border-radius:16px;box-shadow:0 2px 12px rgba(0,0,0,0.06)">
         <div style="font-size:56px;font-weight:900;color:${scoreColor};font-family:'Playfair Display',serif;line-height:1">${score}%</div>
-        <div style="font-size:14px;color:var(--ice3);margin-top:6px;line-height:1.5">${parsed.summary||''}</div>
+        <div style="font-size:14px;color:var(--ice3);margin-top:6px;line-height:1.5">${esc(parsed.summary||'')}</div>
       </div>
       ${parsed.correct&&parsed.correct.length?`<div style="background:var(--ok-bg);border:1px solid var(--ok-line);border-radius:12px;padding:14px 16px;margin-bottom:10px">
         <div style="font-size:11px;font-weight:700;color:var(--ok);margin-bottom:8px;font-family:'DM Mono',monospace">✅ מה היה נכון</div>
-        ${parsed.correct.map(c=>`<div style="font-size:14px;color:var(--ice);margin-bottom:5px;line-height:1.5">◆ ${c}</div>`).join('')}
+        ${parsed.correct.map(c=>`<div style="font-size:14px;color:var(--ice);margin-bottom:5px;line-height:1.5">◆ ${esc(c)}</div>`).join('')}
       </div>`:''}
       ${parsed.missing&&parsed.missing.length?`<div style="background:var(--danger-bg);border:1px solid var(--danger-line);border-radius:12px;padding:14px 16px">
         <div style="font-size:11px;font-weight:700;color:var(--danger);margin-bottom:8px;font-family:'DM Mono',monospace">❌ מה חסר</div>
-        ${parsed.missing.map(m=>`<div style="font-size:14px;color:var(--ice);margin-bottom:5px;line-height:1.5">◆ ${m}</div>`).join('')}
+        ${parsed.missing.map(m=>`<div style="font-size:14px;color:var(--ice);margin-bottom:5px;line-height:1.5">◆ ${esc(m)}</div>`).join('')}
       </div>`:''}`;
 
     // Save reverse score to Supabase — race-safe: fetch fresh, merge, write
@@ -7412,30 +7414,24 @@ ${content.slice(0,3000)}
       const briefingId=S.active.id;
       const agId=String(S.agent.id);
       try{
-        const {data:freshRow,error:fetchErr}=await _sb.from('briefings').select('completions').eq('id',briefingId).single();
-        if(fetchErr) throw fetchErr;
-        let freshCompletions={};
-        try{ freshCompletions = freshRow.completions ? (typeof freshRow.completions==='string'?JSON.parse(freshRow.completions):freshRow.completions) : {}; }
-        catch(e){ freshCompletions={}; }
-
-        if(!freshCompletions[agId]) freshCompletions[agId]={name:S.agent.name,score:0,ts:''};
-        freshCompletions[agId].reverse_score=score;
-        freshCompletions[agId].reverse_summary=parsed.summary||'';
-        freshCompletions[agId].reverse_correct=parsed.correct||[];
-        freshCompletions[agId].reverse_missing=parsed.missing||[];
-        freshCompletions[agId].reverse_text=explanation;
-
-        await _sb.from('briefings').update({completions:JSON.stringify(freshCompletions)}).eq('id',briefingId);
+        const {data:entry,error:saveErr}=await agentRpc('agent_save_completion',{p_briefing_id:briefingId,p_kind:'reverse',p_data:{
+          reverse_score:score,
+          reverse_summary:parsed.summary||'',
+          reverse_correct:parsed.correct||[],
+          reverse_missing:parsed.missing||[],
+          reverse_text:explanation
+        }});
+        if(saveErr) throw saveErr;
 
         const localB=S.briefings.find(x=>x.id===briefingId);
-        if(localB) localB.completions=freshCompletions;
+        if(localB&&entry) localB.completions[agId]=entry;
         console.log('✓ reverse data saved (race-safe) for agent',agId,'score',score);
       }catch(e){ console.warn('[Reverse] Save failed:', e.message); }
     }
 
   } catch(e){
     resultEl.style.display='block';
-    resultEl.innerHTML=`<div style="color:#D94040;font-size:13px">שגיאה: ${e.message}</div>`;
+    resultEl.innerHTML=`<div style="color:#D94040;font-size:13px">שגיאה: ${esc(e.message)}</div>`;
   } finally{
     btn.disabled=false; btn.innerHTML='<span style="font-size:18px">✦</span> נתח שוב';
     // Show finish button after any analysis (success or error doesn't hide it)
@@ -7451,18 +7447,10 @@ async function backToBriefingsWithFeedback(){
     const briefingId=S.active.id;
     const agId=String(S.agent.id);
     try{
-      const {data:freshRow,error:fetchErr}=await _sb.from('briefings').select('completions').eq('id',briefingId).single();
-      if(fetchErr) throw fetchErr;
-      let freshCompletions={};
-      try{ freshCompletions = freshRow.completions ? (typeof freshRow.completions==='string'?JSON.parse(freshRow.completions):freshRow.completions) : {}; }
-      catch(e){ freshCompletions={}; }
-
-      if(freshCompletions[agId]){
-        freshCompletions[agId].feedback=fb;
-        await _sb.from('briefings').update({completions:JSON.stringify(freshCompletions)}).eq('id',briefingId);
-        const localB=S.briefings.find(x=>x.id===briefingId);
-        if(localB) localB.completions=freshCompletions;
-      }
+      const {data:entry,error:saveErr}=await agentRpc('agent_save_completion',{p_briefing_id:briefingId,p_kind:'feedback',p_data:{feedback:fb}});
+      if(saveErr) throw saveErr;
+      const localB=S.briefings.find(x=>x.id===briefingId);
+      if(localB&&entry) localB.completions[agId]=entry;
     }catch(e){ console.warn('[Feedback] Save failed:', e.message); }
   }
   document.getElementById('agent-feedback').value='';
@@ -9548,14 +9536,13 @@ async function openEditPin(id){
   const a=S.agents.find(x=>x.id===id);if(!a)return;
   _editPinId=id;
   document.getElementById('edit-pin-agent-label').textContent=a.name;
-  document.getElementById('edit-pin-input').value='...';
+  // PINs are stored hashed and nobody can read them back (security 26) —
+  // the manager types a new one; leaving it empty removes the PIN.
+  const inp=document.getElementById('edit-pin-input');
+  inp.value='';
+  inp.placeholder=a.has_pin?'קוד חדש (הקוד הנוכחי מוסתר)':'אין קוד — הקלד קוד חדש';
   document.getElementById('edit-pin-modal').style.display='flex';
-  // pin isn't in the shared S.agents cache anymore (excluded at the DB
-  // level for anon) — fetch it here specifically, as an authenticated admin.
-  const {data}=await _sb.from('agents').select('pin').eq('id',id).single();
-  a.pin=data?.pin||'';
-  document.getElementById('edit-pin-input').value=a.pin;
-  setTimeout(()=>document.getElementById('edit-pin-input').focus(),100);
+  setTimeout(()=>inp.focus(),100);
 }
 function closeEditPin(){
   document.getElementById('edit-pin-modal').style.display='none';
@@ -9566,9 +9553,13 @@ async function saveEditPin(){
   const val=document.getElementById('edit-pin-input').value.trim();
   if(val&&!/^\d{4}$/.test(val)){alert('קוד חייב להיות בדיוק 4 ספרות');return;}
   const newPin=val||null;
-  const {error}=await _sb.from('agents').update({pin:newPin}).eq('id',_editPinId);
+  if(!newPin){
+    if(!a.has_pin){ closeEditPin(); return; }
+    if(!(await confirmDialog('להסיר את הקוד של '+a.name+'? הכניסה תהיה ללא קוד.', {danger:true}))) return;
+  }
+  const {error}=await _sb.rpc('set_agent_pin',{p_agent_id:_editPinId,p_pin:newPin});
   if(error){alert('שגיאה בשמירה: '+error.message);return;}
-  a.pin=newPin;
+  a.has_pin=!!newPin;
   closeEditPin();
   renderSettings();
 }
@@ -10406,12 +10397,12 @@ async function showAgentArticle(article){
       commentsHtml +=
         '<div style="padding:10px 0;border-bottom:1px solid var(--line)">' +
           '<div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">' +
-            '<div style="width:26px;height:26px;border-radius:50%;background:var(--gold-bg);border:1px solid var(--gold-line);display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:var(--gold)">'+initial+'</div>' +
-            '<span style="font-size:12px;font-weight:600;color:var(--ice)">'+(c.agent_name||'נציג')+'</span>' +
+            '<div style="width:26px;height:26px;border-radius:50%;background:var(--gold-bg);border:1px solid var(--gold-line);display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:var(--gold)">'+esc(initial)+'</div>' +
+            '<span style="font-size:12px;font-weight:600;color:var(--ice)">'+esc(c.agent_name||'נציג')+'</span>' +
             (cs ? '<span style="font-size:12px;color:'+cc+'">'+cs+'</span>' : '') +
             '<span style="font-size:10px;color:var(--ice3);margin-right:auto">'+dateStr+'</span>' +
           '</div>' +
-          (c.comment ? '<div style="font-size:12px;color:var(--ice2);line-height:1.6;padding-right:34px">'+c.comment+'</div>' : '') +
+          (c.comment ? '<div style="font-size:12px;color:var(--ice2);line-height:1.6;padding-right:34px">'+esc(c.comment)+'</div>' : '') +
         '</div>';
     });
   }
@@ -11140,7 +11131,7 @@ async function polishContent(){
 
   const originalText=contentEl.value.trim();
   try{
-    const {data,error:_aiErr}=await _sb.functions.invoke('ai-proxy',{
+    const {data,error:_aiErr}=await aiInvoke({
       body:{
         model:'gpt-4o-mini',
         messages:[
@@ -12463,7 +12454,7 @@ async function renderControlsTable(){
     </thead>
     <tbody>
       ${agents.map((a,i)=>{
-        const pin  = idNumberById[a.id]||a.pin||'—';
+        const pin  = idNumberById[a.id]||'—';
         const dept1 = (a.depts||[])[0]||'—';
         return `<tr style="border-bottom:1px solid var(--line);background:${i%2===0?'transparent':'var(--ink3)'}">
           <td style="padding:8px 12px;color:var(--ice3);font-family:'DM Mono',monospace">${pin}</td>
@@ -12833,7 +12824,7 @@ async function generateBriefingQuestions(){
     'תוכן התדריך:\n' + content.slice(0, 3000);
 
   try {
-    var {data, error: _aiErr} = await _sb.functions.invoke('ai-proxy', {
+    var {data, error: _aiErr} = await aiInvoke({
       body: {model:'gpt-4o-mini', max_tokens:2000, messages:[{role:'user',content:prompt}], response_format:{type:'json_object'}}
     });
     if(_aiErr) throw _aiErr;
@@ -13427,8 +13418,8 @@ async function loadAgentBriefingDocs(){
   if(!S.agent) return;
   var agentDepts = S.agent.depts || [];
 
-  // Get all active briefing docs relevant to this agent
-  var {data:docs} = await _sb.from('briefing_docs').select('*').eq('is_active',true);
+  // Get all active briefing docs (server returns only this agent's own completion)
+  var {data:docs} = await agentRpc('agent_briefing_docs');
   if(!docs) return;
 
   // Filter relevant — dept can be 'all', single dept, or comma-separated depts
@@ -13594,32 +13585,15 @@ async function signBriefingDoc(){
   var doc = window._currentBriefingDoc;
   var score = window._currentBriefingDocScore || 0;
   var answers = window._currentBriefingDocAnswers || [];
-  var questions = window._currentBriefingDocQuestions || [];
 
-  // Fetch fresh completions (race-safe)
-  var {data:freshRow} = await _sb.from('briefing_docs').select('completions').eq('id', doc.id).single();
-  var freshCompletions = {};
-  try{ freshCompletions = freshRow.completions ? (typeof freshRow.completions==='string'?JSON.parse(freshRow.completions):freshRow.completions) : {}; }catch(e){}
+  // Signed server-side: the score is recomputed there from the stored
+  // questions, and only this agent's own entry is written.
+  var signRes = await agentRpc('agent_sign_briefing_doc', {p_doc_id: Number(doc.id), p_answers: answers});
+  if(signRes.error){ alert('שגיאה בשמירה: ' + signRes.error.message); return; }
+  if(signRes.data && typeof signRes.data.score === 'number') score = signRes.data.score;
 
-  var agentId = String(S.agent.id);
-  freshCompletions[agentId] = {
-    name: S.agent.name,
-    score: score,
-    signed_at: new Date().toISOString(),
-    answers: questions.map(function(q, i){ return {q:q.q, options:q.options, correct:q.correct, chosen:answers[i]}; })
-  };
-
-  await _sb.from('briefing_docs').update({completions: JSON.stringify(freshCompletions)}).eq('id', doc.id);
-
-  // Notify CRM
-sendCRMWebhook({
-    agentId: S.agent.id,
-    agentName: S.agent.name,
-    phone: S.agent.phone || S.agent.mobile || '',
-    briefingId: doc.id,
-    briefingTitle: doc.title,
-    score: score
-  });
+  // Notify CRM — the edge function looks the signature up itself.
+  if(S.agent.phone) sendCRMWebhook({ briefingId: doc.id });
 
   // Remove from pending
   window._agentPendingBriefingDocs = (window._agentPendingBriefingDocs||[]).filter(function(d){ return String(d.id)!==String(doc.id); });
@@ -14016,58 +13990,24 @@ async function promptPushSubscription() {
   const mainPanel = document.getElementById('abp-main');
   if (mainPanel) mainPanel.insertBefore(banner, mainPanel.firstChild);
 }
+// crm-webhook-out takes only the briefing id + the agent's session token; it
+// reads the agent's phone, the signed completion and the score from the DB
+// itself and writes crm_webhook_log server-side.
 async function sendCRMWebhook(payload) {
-  const { agentId, agentName, phone, briefingId, briefingTitle, score, org } = payload;
-
-  if (!phone) return; // אין טלפון — לא שולחים, לא מתעדים
-  const url = 'https://hbjtpjdthvjikfxsufdo.supabase.co/functions/v1/crm-webhook-out';
-
-  let success = false, statusCode = null, errorMsg = null;
-
+  const { briefingId } = payload || {};
+  if (!briefingId || !S.agentToken) return false;
+  let success = false;
   try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json'
-      },
-    body: JSON.stringify({
-        phone,
-        briefing_id: briefingId,
-        briefing_title: briefingTitle || '',
-        score,
-        signed_at: new Date().toISOString(),
-        org: org || ''
-      })
+    const { data: result, error } = await _sb.functions.invoke('crm-webhook-out', {
+      body: { briefing_id: briefingId },
+      headers: { 'x-agent-token': S.agentToken }
     });
-
-    const result = await res.json();
-    statusCode = result.status_code;
-    success = result.success;
-    errorMsg = result.error_message;
-
-    if (!success) {
-      console.warn('[CRM Webhook] non-ok response:', errorMsg);
-    }
+    if (error) throw error;
+    success = !!(result && result.success);
+    if (!success) console.warn('[CRM Webhook] non-ok response:', result && result.error_message);
   } catch (e) {
-    errorMsg = 'Network error calling edge function: ' + e.message;
-    console.warn('[CRM Webhook] fetch failed:', e.message);
+    console.warn('[CRM Webhook] call failed:', e.message);
   }
-  try {
-    await _sb.from('crm_webhook_log').insert({
-      agent_id: agentId || null,
-      agent_name: agentName || '',
-      phone,
-      briefing_id: String(briefingId||''),
-      briefing_title: briefingTitle || '',
-      score: score,
-      success,
-      status_code: statusCode,
-      error_message: errorMsg
-    });
-  } catch(e) {
-    console.warn('[CRM Webhook] failed to write log:', e.message);
-  }
-
   return success;
 }
 async function sendCRMAssignedWebhook(payload) {
@@ -14637,8 +14577,8 @@ async function showAgentQuestions(agentId){
     var ansPreview = r.answer ? r.answer.slice(0,150)+(r.answer.length>150?'…':'') : '';
     return '<tr style="border-bottom:1px solid var(--line)">'+
       '<td style="padding:8px 12px;font-size:12px;direction:rtl;cursor:'+(r.answer?'pointer':'default')+'" '+(r.answer?'onclick="showFullAnswer(this)" data-id="'+r.id+'"':'')+' title="'+(r.answer?'לחץ לתשובה המלאה':'')+'">'+
-        '<div style="color:var(--ice);margin-bottom:4px">'+( r.question||'—')+'</div>'+
-        (r.answer ? '<div style="color:var(--ice3);font-size:11px;background:rgba(36,31,61,0.04);border-radius:6px;padding:5px 8px;margin-top:3px">🤖 '+ansPreview+'</div>' : '')+
+        '<div style="color:var(--ice);margin-bottom:4px">'+esc(r.question||'—')+'</div>'+
+        (r.answer ? '<div style="color:var(--ice3);font-size:11px;background:rgba(36,31,61,0.04);border-radius:6px;padding:5px 8px;margin-top:3px">🤖 '+esc(ansPreview)+'</div>' : '')+
       '</td>'+
       '<td style="padding:8px 12px;text-align:center;font-size:16px;color:'+correctColor+';vertical-align:middle">'+correct+'</td>'+
       '<td style="padding:8px 12px;color:var(--ice3);font-size:11px;white-space:nowrap;vertical-align:top">'+dateStr+'</td>'+

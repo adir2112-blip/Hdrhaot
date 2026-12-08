@@ -7,8 +7,10 @@ const OPENAI_API_KEY = Deno.env.get('OPENAI_API_KEY')!
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!
 const SUPABASE_SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
 
-// Hardening (the proxy is reachable by anonymous agents, so it can't require a
-// login — instead it constrains what a request may cost):
+// Security 26 (8.12.2026): callers must be either a manager (Supabase login,
+// checked with is_manager()) or an agent with a live session token from
+// verify_agent_pin_v2 (header x-agent-token). Anyone else gets 401.
+// Cost hardening below is unchanged:
 //   - only the model the app actually uses is allowed (no expensive models)
 //   - max_tokens is clamped and oversized inputs are rejected
 //   - a generous global daily ceiling caps runaway abuse. It's set well above
@@ -29,7 +31,7 @@ const WA_BOT_SEND = 'https://whatsapp-bot-production-120a.up.railway.app/api/sen
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-agent-token',
 }
 
 const json = (body: unknown, status = 200) =>
@@ -66,7 +68,8 @@ Deno.serve(async (req) => {
   const today = new Date().toISOString().slice(0, 10)
   const usageKey = `ai_usage_${today}`
 
-  // Who is calling: a logged-in manager (supabase-js sends the session JWT) or an agent (anon).
+  // Who is calling: a logged-in manager (supabase-js sends the session JWT) or an agent
+  // (anon key + x-agent-token). Nobody else may spend the OpenAI budget.
   let isManager = false
   try {
     const asCaller = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
@@ -74,7 +77,20 @@ Deno.serve(async (req) => {
     })
     const { data } = await asCaller.rpc('is_manager')
     isManager = data === true
-  } catch { /* treat as agent */ }
+  } catch { /* not a manager */ }
+  if (!isManager) {
+    const agentToken = req.headers.get('x-agent-token') || ''
+    let agentId: number | null = null
+    if (/^[0-9a-f]{64}$/.test(agentToken)) {
+      try {
+        const { data } = await sb.rpc('agent_session_agent_id', { p_token: agentToken })
+        agentId = typeof data === 'number' ? data : null
+      } catch { agentId = null }
+    }
+    if (agentId === null) {
+      return json({ error: { message: 'unauthorized — please log in again' } }, 401)
+    }
+  }
 
   // Per-bucket daily cap with an atomic counter. Fails OPEN on any DB error.
   const bucket = isManager ? 'mgr' : 'agent'
