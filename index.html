@@ -6477,7 +6477,7 @@ async function publishBriefing(){
   document.getElementById('preview-section').style.display='none';
   document.getElementById('pub-confirm').style.display='block';
   sendPushToAgents(data.title, targetDepts);
-  notifyBriefingGroup(data.title);
+  notifyBriefingGroup(data.title, targetDepts);
   const deptLabel=targetDepts.length?` · פעילויות: ${targetDepts.join(', ')}`:'· לכל הנציגים';
   document.getElementById('pub-msg').textContent=`"${data.title}" · ${targetAgents.length} נציגים${deptLabel} · ${ts}`;
   resetManager();
@@ -11474,19 +11474,22 @@ async function updateBriefing(){
 /* WhatsApp דרך Green-API הוסר ב-15.11.2026: החשבון לא בשימוש (הנציגים לא קיבלו הודעות),
    והטוקן היה גלוי לכל גולש בקוד הדף. התראה על תדריך חדש נשלחת ב-Push (sendPushToAgents). */
 
-/* ── WhatsApp לקבוצת "עדכונים מוקד מובמנט" ──────────────
+/* ── WhatsApp — התראת תדריך חדש לקבוצת המחלקה ──────────────
    תדריך חדש → הודעה אחת לקבוצה, מבוט הוואטסאפ של A.L (whatsapp-bot ב-Railway).
-   מ-20.11.2026 דרך /api/notify/briefing: הדף שולח רק את הכותרת, והבוט עצמו
-   קובע את נוסח ההודעה ואת הקבוצה (הדף ציבורי ולא יכול להחזיק סוד, אז הכתובת
-   הזו לא מאפשרת לשלוח לאף אחד אחר). לא לנציגים בפרטי. בלי ⚠️. */
+   דרך /api/notify/briefing: הדף שולח כותרת + מחלקות היעד, והבוט קובע את נוסח
+   ההודעה ואת הקבוצה לפי המחלקה (הדף ציבורי ולא מחזיק סוד; מזהי הקבוצות בבוט).
+   ניתוב: פריפיט→קבוצת פריפיט, כללית/עובדים/מעוף/לאומית→מובמנט, מאוחדת→מאוחדת.
+   בלי מחלקות (כל הנציגים) → מובמנט בלבד. לא לנציגים בפרטי. בלי ⚠️. */
 const WA_BRIEFING_NOTIFY = 'https://whatsapp-bot-production-120a.up.railway.app/api/notify/briefing';
-async function notifyBriefingGroup(title) {
+async function notifyBriefingGroup(title, depts) {
   if (!title) return;
   try {
+    const body = { title };
+    if (Array.isArray(depts) && depts.length) body.depts = depts;
     const res = await fetch(WA_BRIEFING_NOTIFY, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title })
+      body: JSON.stringify(body)
     });
     if (!res.ok) console.error('[WA group] HTTP', res.status);
   } catch (e) {
@@ -12958,7 +12961,7 @@ var crmTotal = 0, crmFailed = 0;
 
   closeNewBriefingModal();
   loadBriefingsTab();
-  notifyBriefingGroup(data && data.title ? data.title : row.title);
+  notifyBriefingGroup(data && data.title ? data.title : row.title, selectedDepts.includes('כולם') ? [] : selectedDepts);
   if(crmFailed > 0){
     alert('התדריך פורסם, אך ' + crmFailed + ' מתוך ' + crmTotal + ' נציגים לא נשלחו ל-CRM.\nנא לפנות למנהל המערכת.');
   } else {
