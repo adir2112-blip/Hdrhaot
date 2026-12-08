@@ -1,1 +1,5 @@
 supabase/.temp/
+.env
+.env.*
+*.pdf
+*.bat
