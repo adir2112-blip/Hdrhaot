@@ -3742,8 +3742,8 @@ async function aiInvoke(opts){
   const res=await _sb.functions.invoke('ai-proxy',o);
   const st=res.error&&res.error.context&&res.error.context.status;
   if(st===401){
-    if(S.agent){ setTimeout(agentSessionExpired,0); return {data:null,error:new Error('פג תוקף הכניסה. יש להיכנס שוב עם הקוד')}; }
-    return {data:null,error:new Error('פג תוקף ההתחברות. יש להתחבר מחדש')};
+    if(S.agent){ setTimeout(agentSessionExpired,0); return {data:null,error:new Error('פג תוקף הכניסה, יש לבצע רענון לדף ולבצע התחברות מחדש למערכת')}; }
+    return {data:null,error:new Error('פג תוקף הכניסה, יש לבצע רענון לדף ולבצע התחברות מחדש למערכת')};
   }
   if(st===429) return {data:null,error:new Error('הגעתם למגבלת השימוש היומית ב-AI. נסו שוב מחר')};
   return res;
