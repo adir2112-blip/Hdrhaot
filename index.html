@@ -3735,10 +3735,18 @@ async function agentRpc(fn,args){
   return res;
 }
 // ai-proxy: managers are recognised by their login; agents send their token.
-function aiInvoke(opts){
+// A refused call gets a clear Hebrew message instead of "Edge Function returned a non-2xx status code".
+async function aiInvoke(opts){
   const o=Object.assign({},opts||{});
   if(S.agentToken) o.headers=Object.assign({},o.headers||{},{'x-agent-token':S.agentToken});
-  return _sb.functions.invoke('ai-proxy',o);
+  const res=await _sb.functions.invoke('ai-proxy',o);
+  const st=res.error&&res.error.context&&res.error.context.status;
+  if(st===401){
+    if(S.agent){ setTimeout(agentSessionExpired,0); return {data:null,error:new Error('פג תוקף הכניסה. יש להיכנס שוב עם הקוד')}; }
+    return {data:null,error:new Error('פג תוקף ההתחברות. יש להתחבר מחדש')};
+  }
+  if(st===429) return {data:null,error:new Error('הגעתם למגבלת השימוש היומית ב-AI. נסו שוב מחר')};
+  return res;
 }
 // Every column of briefings except completions (anon may not read those).
 const BRIEFING_PUBLIC_COLS='id,title,content,questions,targetDepts,publishedAt,weekDate,deadline,featured,refresh_requested,reverse_mode,is_active,manager_email';
