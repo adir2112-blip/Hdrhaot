@@ -109,6 +109,20 @@ Deno.serve(async (req) => {
       return jsonRes({ ok: true, authDeleted: !!stub });
     }
 
+    // ═══════════════ LIST (last_sign_in_at לכל מנהל) ═══════════════
+    if (action === 'list') {
+      const map: Record<string, { last_sign_in_at: string | null; created_at: string | null }> = {};
+      for (let page = 1; page <= 20; page++) {
+        const { data, error } = await sbAdmin.auth.admin.listUsers({ page, perPage: 200 });
+        if (error) break;
+        for (const u of (data?.users || [])) {
+          map[(u.email || '').toLowerCase()] = { last_sign_in_at: u.last_sign_in_at || null, created_at: u.created_at || null };
+        }
+        if (!data?.users || data.users.length < 200) break;
+      }
+      return jsonRes({ ok: true, users: map });
+    }
+
     return jsonRes({ ok: false, error: 'פעולה לא מוכרת' }, 400);
   } catch (err) {
     console.error('manager-admin', err);

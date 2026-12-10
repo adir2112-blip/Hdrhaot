@@ -13834,6 +13834,7 @@ async function initSuperAdminUI(){
 
 /* ── ניהול › מנהלים: per-manager dept assignment (manager_depts) ── */
 let _mgrScopeRows = {};   // email → depts[]
+let _mgrLastLogin = {};   // email → {last_sign_in_at, created_at}
 async function renderMgrScopePanel(){
   const el=document.getElementById('mgr-scope-list');
   if(!el) return;
@@ -13843,12 +13844,18 @@ async function renderMgrScopePanel(){
   if(error){ el.innerHTML='<div style="color:var(--danger)">שגיאה בטעינה: '+esc(error.message)+'</div>'; return; }
   _mgrScopeRows={};
   (data||[]).forEach(r=>{ _mgrScopeRows[r.email]=r.depts||[]; });
+  // התחברות אחרונה לכל מנהל (last_sign_in_at מ-Supabase Auth, דרך Edge Function)
+  try{ const ll=await callManagerAdmin({action:'list'}); if(ll && ll.ok && ll.users) _mgrLastLogin=ll.users; else _mgrLastLogin={}; }catch(e){ _mgrLastLogin={}; }
   el.innerHTML=MANAGER_EMAILS.map((email,i)=>mgrScopeCardHtml(email,i)).join('');
   MANAGER_EMAILS.forEach((_,i)=>syncMgrScopeGroups(i));
 }
 function mgrScopeCardHtml(email, i){
   const assigned=_mgrScopeRows[email.toLowerCase()]||[];
   const has=t=>assigned.includes(t);
+  const _ll=_mgrLastLogin[email.toLowerCase()];
+  const llText=_ll && _ll.last_sign_in_at
+    ? '🕐 התחברות אחרונה: '+new Date(_ll.last_sign_in_at).toLocaleString('he-IL',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'})
+    : '🕐 טרם התחבר';
   const status=assigned.length
     ? '<span style="color:var(--ok);font-weight:700">✅ '+assigned.map(esc).join(', ')+'</span>'
     : '<span style="color:var(--warn);font-weight:700">⚠️ לא הוגדר — רואה את כל המחלקות</span>';
@@ -13862,7 +13869,8 @@ function mgrScopeCardHtml(email, i){
   }).join('');
   return `<div class="card" style="margin-bottom:12px" id="mgr-scope-card-${i}">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
-      <div style="font-size:14px;font-weight:700;color:var(--ice);direction:ltr">${esc(email)}</div>
+      <div><div style="font-size:14px;font-weight:700;color:var(--ice);direction:ltr">${esc(email)}</div>
+      <div style="font-size:11px;color:var(--ice3);font-family:'DM Mono',monospace;margin-top:3px;direction:rtl">${llText}</div></div>
       <div style="font-size:12px">${status}</div>
     </div>
     <div>${cb(GENERAL_DEPT,'כללי (תוכן לכולם)',has(GENERAL_DEPT)?'checked':'')}</div>
