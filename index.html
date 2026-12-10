@@ -3659,7 +3659,7 @@ function showMfaOverlay(qr){
       +'<div style="text-align:center;margin-bottom:18px"><div style="font-family:\'Playfair Display\',serif;font-size:21px;color:var(--ice);margin-bottom:6px">אימות דו-שלבי</div>'
       +'<div style="font-size:13px;color:var(--ice3)">'+(enroll?'הפעלה חד-פעמית':'הזן את הקוד מהאפליקציה')+'</div></div>'
       +(enroll?('<div style="font-size:13px;color:var(--ice2);margin-bottom:10px;text-align:center">פתח את <strong>Microsoft Authenticator</strong> (או Google Authenticator) וסרוק את הקוד:</div>'
-        +'<div style="display:flex;justify-content:center;margin:8px 0 14px"><img src="'+qr+'" width="190" height="190" alt="QR" style="border-radius:10px"></div>'):'')
+        +'<div style="display:flex;justify-content:center;margin:8px 0 14px"><img id="mfa-qr" width="190" height="190" alt="QR" style="border-radius:10px"></div>'):'')
       +'<div style="display:flex;gap:8px;justify-content:center;direction:ltr;margin:6px 0 10px">'
       +[0,1,2,3,4,5].map(i=>'<input id="mfa-d'+i+'" maxlength="1" inputmode="numeric" autocomplete="one-time-code" style="width:42px;height:52px;text-align:center;font-size:22px;border:1px solid var(--line2);border-radius:10px;background:var(--ink3);color:var(--ice);outline:none">').join('')
       +'</div>'
@@ -3668,6 +3668,8 @@ function showMfaOverlay(qr){
       +'<button onclick="cancelMfa()" style="width:100%;margin-top:8px;background:none;border:none;color:var(--ice3);font-size:12px;cursor:pointer;font-family:\'Sora\',sans-serif;text-decoration:underline">ביטול</button>'
       +'</div>';
     document.body.appendChild(wrap);
+    // הצבת ה-QR כ-property (ה-data-URI מכיל מרכאות שישברו פרסור HTML אם יוזרק כמחרוזת)
+    if(qr){ const _qimg=document.getElementById('mfa-qr'); if(_qimg) _qimg.src=qr; }
     for(let i=0;i<6;i++){
       const el=document.getElementById('mfa-d'+i);
       el.addEventListener('input',()=>{ el.value=el.value.replace(/\D/g,'').slice(0,1); if(el.value&&i<5) document.getElementById('mfa-d'+(i+1)).focus(); if(i===5&&el.value) submitMfaCode(); });
