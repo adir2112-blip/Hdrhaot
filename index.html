@@ -3558,6 +3558,19 @@ async function signIn(){
     return;
   }
   localStorage.setItem('bs_login_ts', String(Date.now()));
+  // אימות דו-שלבי: חובה להגיע ל-aal2 (קוד Authenticator / הרשמה) לפני כניסה
+  try{
+    await requireManagerMfa();
+  }catch(e){
+    await _sb.auth.signOut();
+    localStorage.removeItem('bs_login_ts');
+    if(e && e.message !== 'cancelled'){
+      errEl.style.display='block';
+      errEl.textContent='✗ שגיאת אימות דו-שלבי — נסה שוב';
+    }
+    showAuthModal();
+    return;
+  }
   hideAuthModal();
   onAdminSignedIn();
   checkIncorrectAnswersLoginAlert();
@@ -3602,6 +3615,92 @@ function showAuthModal(){
 
 function hideAuthModal(){
   document.getElementById('auth-modal').style.display='none';
+}
+
+// ===== אימות דו-שלבי (MFA / TOTP) למנהלים — דרך Supabase Auth (10.12.2026) =====
+// מנהל שמתחבר עם סיסמה חייב גם קוד Authenticator (מעבר ל-aal2) לפני כניסה.
+// נציגים (anon) לא מושפעים. המודאל נוצר דינמית עם מזהים ייחודיים (mfa-*),
+// כך שאינו תלוי במבנה auth-modal. דורש הפעלת TOTP בהגדרות ה-Auth של הפרויקט.
+let _mfaFactorId=null, _mfaResolve=null, _mfaReject=null, _mfaSubmitting=false;
+
+async function requireManagerMfa(){
+  const { data: aal, error: aalErr } = await _sb.auth.mfa.getAuthenticatorAssuranceLevel();
+  if(aalErr) throw aalErr;
+  if(aal && aal.currentLevel === 'aal2') return true; // כבר עבר MFA ב-session הזה
+  let factorId=null, qr=null;
+  if(aal && aal.nextLevel === 'aal2'){
+    const { data: f } = await _sb.auth.mfa.listFactors();
+    const verified=((f && f.totp) || []).find(x=>x.status==='verified');
+    if(verified) factorId=verified.id;
+  }
+  if(!factorId){
+    // לא רשום עדיין — ניקוי ניסיונות שלא הושלמו + הרשמה חדשה (QR)
+    const { data: f } = await _sb.auth.mfa.listFactors();
+    for(const s of (((f && f.totp) || []).filter(x=>x.status!=='verified'))){ await _sb.auth.mfa.unenroll({factorId:s.id}).catch(()=>{}); }
+    const { data: en, error: enErr } = await _sb.auth.mfa.enroll({factorType:'totp', friendlyName:'mgr-'+Date.now()});
+    if(enErr) throw enErr;
+    factorId=en.id; qr=en.totp && en.totp.qr_code;
+  }
+  _mfaFactorId=factorId;
+  return await showMfaOverlay(qr); // resolve(true) באימות מוצלח, reject בביטול
+}
+
+function showMfaOverlay(qr){
+  return new Promise((resolve,reject)=>{
+    _mfaResolve=resolve; _mfaReject=reject; _mfaSubmitting=false;
+    const old=document.getElementById('mfa-overlay'); if(old) old.remove();
+    const enroll=!!qr;
+    const wrap=document.createElement('div');
+    wrap.id='mfa-overlay'; wrap.className='dot-bg';
+    wrap.style.cssText='display:flex;position:fixed;inset:0;z-index:1100;align-items:center;justify-content:center';
+    wrap.innerHTML=
+      '<div style="background:#fff;border:1px solid rgba(116,105,166,0.2);border-radius:24px;padding:2.2rem 2rem;width:380px;max-width:92vw;position:relative;box-shadow:0 20px 60px rgba(0,0,0,0.15)">'
+      +'<div style="position:absolute;top:0;right:0;left:0;height:3px;background:linear-gradient(90deg,var(--gold),#9085C8,var(--gold))"></div>'
+      +'<div style="text-align:center;margin-bottom:18px"><div style="font-family:\'Playfair Display\',serif;font-size:21px;color:var(--ice);margin-bottom:6px">אימות דו-שלבי</div>'
+      +'<div style="font-size:13px;color:var(--ice3)">'+(enroll?'הפעלה חד-פעמית':'הזן את הקוד מהאפליקציה')+'</div></div>'
+      +(enroll?('<div style="font-size:13px;color:var(--ice2);margin-bottom:10px;text-align:center">פתח את <strong>Microsoft Authenticator</strong> (או Google Authenticator) וסרוק את הקוד:</div>'
+        +'<div style="display:flex;justify-content:center;margin:8px 0 14px"><img src="'+qr+'" width="190" height="190" alt="QR" style="border-radius:10px"></div>'):'')
+      +'<div style="display:flex;gap:8px;justify-content:center;direction:ltr;margin:6px 0 10px">'
+      +[0,1,2,3,4,5].map(i=>'<input id="mfa-d'+i+'" maxlength="1" inputmode="numeric" autocomplete="one-time-code" style="width:42px;height:52px;text-align:center;font-size:22px;border:1px solid var(--line2);border-radius:10px;background:var(--ink3);color:var(--ice);outline:none">').join('')
+      +'</div>'
+      +'<div id="mfa-err" style="display:none;font-size:12px;color:var(--danger);text-align:center;margin-bottom:8px;font-family:\'DM Mono\',monospace"></div>'
+      +'<button id="mfa-verify-btn" class="btn btn-gold" style="width:100%;justify-content:center" onclick="submitMfaCode()">אישור</button>'
+      +'<button onclick="cancelMfa()" style="width:100%;margin-top:8px;background:none;border:none;color:var(--ice3);font-size:12px;cursor:pointer;font-family:\'Sora\',sans-serif;text-decoration:underline">ביטול</button>'
+      +'</div>';
+    document.body.appendChild(wrap);
+    for(let i=0;i<6;i++){
+      const el=document.getElementById('mfa-d'+i);
+      el.addEventListener('input',()=>{ el.value=el.value.replace(/\D/g,'').slice(0,1); if(el.value&&i<5) document.getElementById('mfa-d'+(i+1)).focus(); if(i===5&&el.value) submitMfaCode(); });
+      el.addEventListener('keydown',(e)=>{ if(e.key==='Backspace'&&!el.value&&i>0) document.getElementById('mfa-d'+(i-1)).focus(); if(e.key==='Enter') submitMfaCode(); });
+    }
+    setTimeout(()=>{ const f=document.getElementById('mfa-d0'); if(f) f.focus(); },60);
+  });
+}
+function _mfaCode(){ return [0,1,2,3,4,5].map(i=>{const e=document.getElementById('mfa-d'+i);return e?e.value:'';}).join(''); }
+function _mfaShowErr(m){ const e=document.getElementById('mfa-err'); if(e){ e.textContent='✗ '+m; e.style.display='block'; } }
+function _mfaClear(){ for(let i=0;i<6;i++){const e=document.getElementById('mfa-d'+i); if(e) e.value='';} const f=document.getElementById('mfa-d0'); if(f) f.focus(); }
+
+async function submitMfaCode(){
+  if(_mfaSubmitting) return;
+  const code=_mfaCode();
+  if(code.length<6){ _mfaShowErr('יש להזין 6 ספרות'); return; }
+  _mfaSubmitting=true;
+  const btn=document.getElementById('mfa-verify-btn'); if(btn){ btn.disabled=true; btn.textContent='בודק...'; }
+  try{
+    const { data: ch, error: chErr } = await _sb.auth.mfa.challenge({factorId:_mfaFactorId});
+    if(chErr){ _mfaShowErr(chErr.message||'שגיאה'); return; }
+    const { error: vErr } = await _sb.auth.mfa.verify({factorId:_mfaFactorId, challengeId:ch.id, code});
+    if(vErr){ _mfaShowErr('קוד שגוי — נסה שוב'); _mfaClear(); return; }
+    const ov=document.getElementById('mfa-overlay'); if(ov) ov.remove();
+    const r=_mfaResolve; _mfaResolve=null; _mfaReject=null; _mfaFactorId=null;
+    if(r) r(true);
+  }catch(e){ _mfaShowErr('שגיאת תקשורת — נסה שוב'); }
+  finally{ _mfaSubmitting=false; const b=document.getElementById('mfa-verify-btn'); if(b){ b.disabled=false; b.textContent='אישור'; } }
+}
+function cancelMfa(){
+  const ov=document.getElementById('mfa-overlay'); if(ov) ov.remove();
+  const rej=_mfaReject; _mfaResolve=null; _mfaReject=null; _mfaFactorId=null;
+  if(rej) rej(new Error('cancelled'));
 }
 
 // Admin sessions expire 12h after login (or on manual sign-out), regardless
@@ -3668,6 +3767,13 @@ async function checkAuthSession(){
     return;
   }
   hideAuthModal();
+  // אכיפת MFA גם על session משוחזר (רענון דף): aal1 יחויב בקוד לפני כניסה
+  try{
+    await requireManagerMfa();
+  }catch(e){
+    await signOut();
+    return;
+  }
   onAdminSignedIn();
 }
 
