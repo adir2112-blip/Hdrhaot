@@ -3272,6 +3272,16 @@ input::placeholder, textarea::placeholder { color: var(--ice4); }
               סימון קבוצה כולל את כל המחלקות שבה. מנהל בלי שיוך רואה את הכל, כמו היום.
               <div style="font-size:12px;color:var(--ice3);margin-top:6px">השינוי נכנס לתוקף בכניסה הבאה של המנהל (או ברענון הדף).</div>
             </div>
+            <div class="card" style="margin-bottom:14px">
+              <div style="font-size:14px;font-weight:700;color:var(--ice);margin-bottom:10px">➕ הוספת מנהל חדש</div>
+              <div style="display:grid;gap:8px">
+                <input id="new-mgr-email" type="email" placeholder="אימייל (לכניסה)" dir="ltr" style="width:100%">
+                <input id="new-mgr-name" type="text" placeholder="שם מלא (אופציונלי)" style="width:100%">
+                <input id="new-mgr-pw" type="text" placeholder="סיסמה זמנית (לפחות 8 תווים)" dir="ltr" style="width:100%">
+              </div>
+              <div style="font-size:11px;color:var(--ice3);margin-top:8px;line-height:1.6">מסור למנהל את הסיסמה הזמנית. בכניסה הראשונה הוא יסרוק QR ויירשם ל-2FA, ויוכל לשנות סיסמה בהגדרות.</div>
+              <button id="new-mgr-btn" class="btn btn-gold btn-sm" style="margin-top:10px" onclick="createManagerSubmit()">➕ הוסף מנהל</button>
+            </div>
             <div id="mgr-scope-list"></div>
           </div><!-- /sp-managers -->
 
@@ -3751,7 +3761,8 @@ function onAdminSignedIn(){
   if(bnavRep) bnavRep.style.display='';
   const logout=document.querySelector('[onclick="signOut()"]');
   if(logout) logout.style.display='';
-  unlockAll().then(()=>{
+  unlockAll().then(async ()=>{
+    await loadManagersList();   // רשימת מנהלים מה-DB לפני בדיקות הרשאה
     applyPermissions();
     switchTab('tracking');
     initSuperAdminUI();
@@ -12853,8 +12864,10 @@ function closeControlDetails(){
 /* ══ PERMISSIONS ══════════════════════════════ */
 const SUPER_ADMIN_EMAIL = 'adir2112@gmail.com'; // גישה לכל כולל הגדרות
 
-// כל שאר המנהלים — גישה לכל חוץ מהגדרות
-const MANAGER_EMAILS = [
+// כל שאר המנהלים — גישה לכל חוץ מהגדרות.
+// הרשימה נטענת מטבלת managers (loadManagersList) בכניסה; הערכים כאן הם fallback
+// בטוח כך שההרשאות לעולם לא יישברו אם הטעינה נכשלת.
+let MANAGER_EMAILS = [
   'tala@targetcall.co.il',
   'thielac@targetcall.co.il',
   'levanad@m4l.co.il',
@@ -12864,6 +12877,16 @@ const MANAGER_EMAILS = [
   'adic@m4l.co.il',
   'revitali342@gmail.com'
 ];
+
+// טעינת רשימת המנהלים מהדטהבייס (טבלת managers). נכשל → נשארים עם ה-fallback.
+async function loadManagersList(){
+  try{
+    const {data,error}=await _sb.from('managers').select('email,active').eq('active',true);
+    if(!error && Array.isArray(data) && data.length){
+      MANAGER_EMAILS = data.map(r=>String(r.email).toLowerCase());
+    }
+  }catch(e){ /* keep hardcoded fallback */ }
+}
 
 let _currentUserEmail = '';
 
@@ -13844,9 +13867,11 @@ function mgrScopeCardHtml(email, i){
     </div>
     <div>${cb(GENERAL_DEPT,'כללי (תוכן לכולם)',has(GENERAL_DEPT)?'checked':'')}</div>
     ${groups}
-    <div style="display:flex;gap:8px;margin-top:10px">
+    <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
       <button class="btn btn-gold btn-sm" onclick="saveMgrScope(${i})">💾 שמור</button>
       ${assigned.length?`<button class="btn btn-outline btn-sm" onclick="clearMgrScope(${i})">↺ בטל הגבלה (יראה הכל)</button>`:''}
+      <button class="btn btn-outline btn-sm" onclick="resetManagerMfa('${email.toLowerCase()}')">🔑 אפס 2FA</button>
+      <button class="btn btn-danger-soft btn-sm" onclick="deleteManagerAccount('${email.toLowerCase()}')">🗑 מחק מנהל</button>
     </div>
   </div>`;
 }
@@ -13887,6 +13912,56 @@ async function clearMgrScope(i){
   if(error){ alert('שגיאה: '+error.message); return; }
   await logManagerAction('ביטול שיוך מחלקות למנהל', email);
   renderMgrScopePanel();
+}
+
+/* ── ניהול חשבונות מנהלים: הוספה / מחיקה / איפוס 2FA ──
+   עובר דרך Edge Function manager-admin (service-role) שמאמת: הקורא הוא הבעלים + aal2.
+   _sb.functions.invoke שולח אוטומטית את טוקן ה-session (כולל aal2). */
+async function callManagerAdmin(payload){
+  try{
+    const { data, error } = await _sb.functions.invoke('manager-admin', { body: payload });
+    if(error){
+      let msg='שגיאת תקשורת עם השרת';
+      try{ const ctx=await error.context?.json?.(); if(ctx && ctx.error) msg=ctx.error; }catch(_){}
+      return { ok:false, error: msg };
+    }
+    return data || { ok:false, error:'תשובה ריקה מהשרת' };
+  }catch(e){ return { ok:false, error:'שגיאת תקשורת' }; }
+}
+
+async function resetManagerMfa(email){
+  if(!email) return;
+  if(!(await confirmDialog('לאפס את האימות הדו-שלבי (2FA) של '+email+'?\nבכניסה הבאה הוא יצטרך להירשם מחדש עם QR חדש.', {danger:true}))) return;
+  const r=await callManagerAdmin({ action:'reset-mfa', email });
+  if(r.ok){ await logManagerAction('איפוס 2FA למנהל', email); alert('✅ ה-2FA של '+email+' אופס. בכניסה הבאה יוצג לו QR חדש.'); }
+  else alert('שגיאה: '+(r.error||'לא ידוע'));
+}
+
+async function deleteManagerAccount(email){
+  if(!email) return;
+  if(!(await confirmDialog('למחוק לצמיתות את המנהל '+email+'?\nחשבון ההתחברות שלו יימחק והוא לא יוכל להיכנס יותר.\nפעולה זו אינה הפיכה.', {danger:true}))) return;
+  const r=await callManagerAdmin({ action:'delete', email });
+  if(r.ok){ await logManagerAction('מחיקת מנהל', email); await loadManagersList(); renderMgrScopePanel(); alert('✅ המנהל '+email+' נמחק.'); }
+  else alert('שגיאה: '+(r.error||'לא ידוע'));
+}
+
+async function createManagerSubmit(){
+  const email=(document.getElementById('new-mgr-email')?.value||'').trim().toLowerCase();
+  const name=(document.getElementById('new-mgr-name')?.value||'').trim();
+  const pw=(document.getElementById('new-mgr-pw')?.value||'');
+  if(!email||!pw){ alert('יש למלא אימייל וסיסמה זמנית'); return; }
+  if(pw.length<8){ alert('הסיסמה הזמנית חייבת לפחות 8 תווים'); return; }
+  const btn=document.getElementById('new-mgr-btn');
+  if(btn){ btn.disabled=true; btn.textContent='יוצר...'; }
+  const r=await callManagerAdmin({ action:'create', email, name, password: pw });
+  if(btn){ btn.disabled=false; btn.textContent='➕ הוסף מנהל'; }
+  if(r.ok){
+    await logManagerAction('הוספת מנהל', email);
+    alert('✅ המנהל '+email+' נוצר.\nמסור לו את הסיסמה הזמנית — בכניסה הראשונה הוא יסרוק QR ויירשם ל-2FA.');
+    ['new-mgr-email','new-mgr-name','new-mgr-pw'].forEach(id=>{ const e=document.getElementById(id); if(e) e.value=''; });
+    await loadManagersList();
+    renderMgrScopePanel();
+  } else alert('שגיאה: '+(r.error||'לא ידוע'));
 }
 
 // Re-sends every active article / תדריך / מבחן to Callio as item.updated
