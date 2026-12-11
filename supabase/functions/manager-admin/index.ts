@@ -75,22 +75,30 @@ Deno.serve(async (req) => {
       const depts = Array.isArray(body.depts) ? body.depts.filter((d: any) => typeof d === 'string') : null;
       if (!email) return jsonRes({ ok: false, error: 'חסר אימייל' }, 400);
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return jsonRes({ ok: false, error: 'אימייל לא תקין' }, 400);
-      if (password.length < 8) return jsonRes({ ok: false, error: 'סיסמה חייבת לפחות 8 תווים' }, 400);
       if (email === OWNER_EMAIL.toLowerCase()) return jsonRes({ ok: false, error: 'הבעלים כבר קיים' }, 400);
 
+      // אם כבר קיים חשבון Auth לאימייל — רק נרשום אותו כמנהל, בלי לגעת בסיסמה הקיימת.
+      // חשבון חדש — נוצר עם סיסמה זמנית (לפחות 8 תווים).
       const existing = await findUserByEmail(sbAdmin, email);
-      if (existing) return jsonRes({ ok: false, error: 'כבר קיים משתמש עם אימייל זה' }, 409);
-
-      const { data: created, error: cErr } = await sbAdmin.auth.admin.createUser({ email, password, email_confirm: true });
-      if (cErr) { console.error('createUser', cErr); return jsonRes({ ok: false, error: 'שגיאה ביצירת החשבון: ' + (cErr.message || '') }, 500); }
+      let userId: string | undefined;
+      let registeredExisting = false;
+      if (existing) {
+        userId = existing.id;
+        registeredExisting = true;
+      } else {
+        if (password.length < 8) return jsonRes({ ok: false, error: 'סיסמה חייבת לפחות 8 תווים' }, 400);
+        const { data: created, error: cErr } = await sbAdmin.auth.admin.createUser({ email, password, email_confirm: true });
+        if (cErr) { console.error('createUser', cErr); return jsonRes({ ok: false, error: 'שגיאה ביצירת החשבון: ' + (cErr.message || '') }, 500); }
+        userId = created?.user?.id;
+      }
 
       const { error: mErr } = await sbAdmin.from('managers').upsert({ email, name, active: true, created_by: callerEmail }, { onConflict: 'email' });
       if (mErr) console.error('managers insert', mErr);
       if (depts && depts.length) {
         await sbAdmin.from('manager_depts').upsert({ email, depts, updated_at: new Date().toISOString(), updated_by: callerEmail }, { onConflict: 'email' }).then((r: any) => { if (r.error) console.error('manager_depts', r.error); });
       }
-      await sbAdmin.from('manager_admin_audit').insert({ action: 'create', target_email: email, performed_by: callerEmail });
-      return jsonRes({ ok: true, userId: created?.user?.id });
+      await sbAdmin.from('manager_admin_audit').insert({ action: registeredExisting ? 'register_existing' : 'create', target_email: email, performed_by: callerEmail });
+      return jsonRes({ ok: true, userId, registeredExisting });
     }
 
     // ═══════════════ DELETE MANAGER ═══════════════

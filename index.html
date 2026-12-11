@@ -3277,9 +3277,9 @@ input::placeholder, textarea::placeholder { color: var(--ice4); }
               <div style="display:grid;gap:8px">
                 <input id="new-mgr-email" type="email" placeholder="אימייל (לכניסה)" dir="ltr" style="width:100%">
                 <input id="new-mgr-name" type="text" placeholder="שם מלא (אופציונלי)" style="width:100%">
-                <input id="new-mgr-pw" type="text" placeholder="סיסמה זמנית (לפחות 8 תווים)" dir="ltr" style="width:100%">
+                <input id="new-mgr-pw" type="text" placeholder="סיסמה זמנית (לפחות 8 תווים — ריק אם כבר קיים)" dir="ltr" style="width:100%">
               </div>
-              <div style="font-size:11px;color:var(--ice3);margin-top:8px;line-height:1.6">מסור למנהל את הסיסמה הזמנית. בכניסה הראשונה הוא יסרוק QR ויירשם ל-2FA, ויוכל לשנות סיסמה בהגדרות.</div>
+              <div style="font-size:11px;color:var(--ice3);margin-top:8px;line-height:1.6">מנהל חדש: הקלד סיסמה זמנית ומסור לו אותה (בכניסה הראשונה יסרוק QR ל-2FA). מי שכבר קיים כמשתמש במערכת — השאר את שדה הסיסמה ריק; הוא יירשם כמנהל בלי שינוי סיסמה.</div>
               <button id="new-mgr-btn" class="btn btn-gold btn-sm" style="margin-top:10px" onclick="createManagerSubmit()">➕ הוסף מנהל</button>
             </div>
             <div id="mgr-scope-list"></div>
@@ -13957,15 +13957,19 @@ async function createManagerSubmit(){
   const email=(document.getElementById('new-mgr-email')?.value||'').trim().toLowerCase();
   const name=(document.getElementById('new-mgr-name')?.value||'').trim();
   const pw=(document.getElementById('new-mgr-pw')?.value||'');
-  if(!email||!pw){ alert('יש למלא אימייל וסיסמה זמנית'); return; }
-  if(pw.length<8){ alert('הסיסמה הזמנית חייבת לפחות 8 תווים'); return; }
+  if(!email){ alert('יש למלא אימייל'); return; }
+  if(pw && pw.length<8){ alert('הסיסמה הזמנית חייבת לפחות 8 תווים (או להשאיר ריק אם המשתמש כבר קיים במערכת)'); return; }
   const btn=document.getElementById('new-mgr-btn');
   if(btn){ btn.disabled=true; btn.textContent='יוצר...'; }
   const r=await callManagerAdmin({ action:'create', email, name, password: pw });
   if(btn){ btn.disabled=false; btn.textContent='➕ הוסף מנהל'; }
   if(r.ok){
-    await logManagerAction('הוספת מנהל', email);
-    alert('✅ המנהל '+email+' נוצר.\nמסור לו את הסיסמה הזמנית — בכניסה הראשונה הוא יסרוק QR ויירשם ל-2FA.');
+    await logManagerAction(r.registeredExisting?'רישום מנהל קיים':'הוספת מנהל', email);
+    if(r.registeredExisting){
+      alert('✅ '+email+' כבר היה קיים כמשתמש — נרשם כמנהל.\nהסיסמה הקיימת שלו לא שונתה. בכניסה הבאה (אם עוד לא) יוגדר לו 2FA.');
+    } else {
+      alert('✅ המנהל '+email+' נוצר.\nמסור לו את הסיסמה הזמנית — בכניסה הראשונה הוא יסרוק QR ויירשם ל-2FA.');
+    }
     ['new-mgr-email','new-mgr-name','new-mgr-pw'].forEach(id=>{ const e=document.getElementById(id); if(e) e.value=''; });
     await loadManagersList();
     renderMgrScopePanel();
