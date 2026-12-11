@@ -37,6 +37,23 @@ const corsHeaders = {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
 
+// Agent daily time-lock — exact mirror of the DB fn _agent_is_locked_now()
+// (Asia/Jerusalem, DST-aware): Sun–Thu locked before 07:30, Fri locked from
+// 14:00, Sat all day. Computed locally so there is no PostgREST dependency.
+function agentLockedNow(): boolean {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Jerusalem', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false,
+    }).formatToParts(new Date()).map((p) => [p.type, p.value]),
+  )
+  const wd = parts.weekday
+  let hh = parseInt(parts.hour, 10); if (hh === 24) hh = 0
+  const mins = hh * 60 + parseInt(parts.minute, 10)
+  if (wd === 'Sat') return true
+  if (wd === 'Fri') return mins >= 14 * 60      // locked from 14:00
+  return mins < 7 * 60 + 30                      // Sun–Thu: locked before 07:30
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders })
@@ -89,6 +106,13 @@ Deno.serve(async (req) => {
     }
     if (agentId === null) {
       return json({ error: { message: 'unauthorized — please log in again' } }, 401)
+    }
+    // Daily time-lock: agents may not use the AI outside activity hours.
+    // Managers are exempt (this branch runs only for non-managers). Mirrors the
+    // DB guard in _agent_require / _agent_issue_session. 423 = Locked, so the
+    // front-end can tell this apart from 401/429 and show the lock screen.
+    if (agentLockedNow()) {
+      return json({ error: { message: 'agent_locked_hours' } }, 423)
     }
   }
 

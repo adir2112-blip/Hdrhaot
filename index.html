@@ -3888,6 +3888,7 @@ async function aiInvoke(opts){
   if(S.agentToken) o.headers=Object.assign({},o.headers||{},{'x-agent-token':S.agentToken});
   const res=await _sb.functions.invoke('ai-proxy',o);
   const st=res.error&&res.error.context&&res.error.context.status;
+  if(st===423){ setTimeout(showAgentLockScreen,0); return {data:null,error:new Error('המערכת סגורה כעת — מחוץ לשעות הפעילות')}; }
   if(st===401){
     if(S.agent){ setTimeout(agentSessionExpired,0); return {data:null,error:new Error('פג תוקף הכניסה, יש לבצע רענון לדף ולבצע התחברות מחדש למערכת')}; }
     return {data:null,error:new Error('פג תוקף הכניסה, יש לבצע רענון לדף ולבצע התחברות מחדש למערכת')};
