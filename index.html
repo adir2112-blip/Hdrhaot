@@ -3848,8 +3848,36 @@ function agentSessionExpired(){
   alert('⏱ פג תוקף הכניסה — יש להיכנס שוב עם הקוד');
   logoutAgent();
 }
+/* ── TIME-LOCK (server-enforced) ──
+   The DB blocks agent login + every agent RPC outside activity hours and
+   raises 'agent_locked_hours'. Managers are exempt. We catch it anywhere an
+   agent call can hit it and show a clear lock screen with the hours. */
+function isLockedHoursErr(err){
+  if(!err) return false;
+  try{ return /agent_locked_hours/.test(err.message||err.msg||JSON.stringify(err)||''); }catch(e){ return false; }
+}
+function showAgentLockScreen(){
+  let ov=document.getElementById('agent-lock-overlay');
+  if(!ov){
+    ov=document.createElement('div');
+    ov.id='agent-lock-overlay';
+    ov.style.cssText='position:fixed;inset:0;z-index:99999;background:rgba(10,12,20,.975);display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;backdrop-filter:blur(2px)';
+    ov.innerHTML='<div style="max-width:440px;color:#f4f4f6;font-family:inherit">'
+      +'<div style="font-size:56px;margin-bottom:18px">🔒</div>'
+      +'<div style="font-size:23px;font-weight:700;margin-bottom:16px">המערכת סגורה כעת</div>'
+      +'<div style="font-size:15px;line-height:2;color:#c9cbd6">שעות הפעילות:<br>'
+      +'ראשון–חמישי: 07:30 עד חצות<br>'
+      +'שישי: עד 14:00<br>'
+      +'שבת: סגור<br><br>'
+      +'נתראה בשעות הפעילות 🙂</div></div>';
+    document.body.appendChild(ov);
+  }
+  ov.style.display='flex';
+  try{ S.agentToken=null; }catch(e){}
+}
 async function agentRpc(fn,args){
   const res=await _sb.rpc(fn,Object.assign({p_token:S.agentToken||null},args||{}));
+  if(res.error && isLockedHoursErr(res.error)){ showAgentLockScreen(); return res; }
   if(res.error && /agent_session_invalid/.test(res.error.message||'')) agentSessionExpired();
   return res;
 }
@@ -6231,6 +6259,7 @@ async function pinConfirm(){
   try{
     // Server-side lockout: 3 wrong PINs lock the agent for 15 minutes.
     const {data:res,error}=await _sb.rpc('verify_agent_pin_v2',{p_agent_id:a.id,p_pin:_pinVal,p_device:agentDeviceId()});
+    if(isLockedHoursErr(error)){ closePinModal(); showAgentLockScreen(); return; }
     if(!error && res && res.ok && res.token){
       closePinModal();
       selectAgent(sid,res.token);
@@ -6714,6 +6743,7 @@ function renderAgentLogin(){
 }
 async function startNoPinSession(sid){
   const {data:res,error}=await _sb.rpc('agent_start_session_nopin',{p_agent_id:Number(sid)});
+  if(isLockedHoursErr(error)){ showAgentLockScreen(); return; }
   if(error||!res||!res.ok||!res.token){ alert('שגיאה בכניסה — נסה שוב'); return; }
   selectAgent(sid,res.token);
 }
