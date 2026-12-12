@@ -3863,13 +3863,15 @@ function showAgentLockScreen(){
     ov.id='agent-lock-overlay';
     ov.style.cssText='position:fixed;inset:0;z-index:99999;background:rgba(10,12,20,.975);display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;backdrop-filter:blur(2px)';
     ov.innerHTML='<div style="max-width:440px;color:#f4f4f6;font-family:inherit">'
-      +'<div style="font-size:56px;margin-bottom:18px">🔒</div>'
+      +'<div style="width:104px;height:104px;margin:0 auto 18px;border-radius:50%;background:#fff;box-shadow:0 6px 22px rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;overflow:hidden"><img src="logo.jpg" alt="A.L Systems" style="width:66%;height:66%;object-fit:contain" onerror="this.style.display=\'none\'"></div>'
+      +'<div style="font-size:38px;margin-bottom:12px">🔒</div>'
       +'<div style="font-size:23px;font-weight:700;margin-bottom:16px">המערכת סגורה כעת</div>'
       +'<div style="font-size:15px;line-height:2;color:#c9cbd6">שעות הפעילות:<br>'
       +'ראשון–חמישי: 07:30 עד חצות<br>'
       +'שישי: עד 14:00<br>'
       +'שבת: סגור<br><br>'
-      +'נתראה בשעות הפעילות 🙂</div></div>';
+      +'נתראה בשעות הפעילות 🙂</div>'
+      +'<div style="margin-top:22px;font-size:11px;color:#6b6e7e;font-family:\'DM Mono\',monospace;letter-spacing:.05em">A.L Systems</div></div>';
     document.body.appendChild(ov);
   }
   ov.style.display='flex';
