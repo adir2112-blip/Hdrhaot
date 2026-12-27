@@ -4921,15 +4921,47 @@ async function extractKnowledgeFile(input){
   input.value='';
 }
 
+// Before an article is saved, move any inline base64 images into the
+// knowledge-files bucket and reference them by public URL instead (the same
+// form richImageUpload already inserts). Word (.docx) import produces inline
+// base64 images via mammoth, and older articles still carry them; left inline,
+// a few screenshots make one row several MB, and every loadKnowledge()
+// select('*') downloads all of it — that was most of the project's egress.
+// Rendering is identical: formatContent emits the same <img> with a URL src.
+// Any image that fails to upload simply stays inline, so saving never fails.
+async function externalizeInlineImages(content){
+  if(!content || content.indexOf('data:image/')===-1) return content;
+  try{
+    var re=/data:image\/(png|jpe?g|gif|webp);base64,([A-Za-z0-9+\/=]+)/gi;
+    var found={}, list=[], m;
+    while((m=re.exec(content))){ if(!found[m[0]]){ found[m[0]]=1; list.push(m); } }
+    for(var i=0;i<list.length;i++){
+      var full=list[i][0], type=list[i][1].toLowerCase(), b64=list[i][2];
+      if(type==='jpg') type='jpeg';
+      try{
+        var bin=atob(b64), bytes=new Uint8Array(bin.length);
+        for(var k=0;k<bin.length;k++) bytes[k]=bin.charCodeAt(k);
+        var fname=Date.now()+'-'+i+'-inline.'+(type==='jpeg'?'jpg':type);
+        var {error}=await _sb.storage.from('knowledge-files').upload(fname, new Blob([bytes],{type:'image/'+type}), {contentType:'image/'+type, upsert:false});
+        if(error){ console.warn('[KB] inline image upload failed, kept inline:', error.message); continue; }
+        var {data:urlData}=_sb.storage.from('knowledge-files').getPublicUrl(fname);
+        if(urlData && urlData.publicUrl) content=content.split(full).join(urlData.publicUrl);
+      }catch(e){ console.warn('[KB] inline image kept inline:', e && e.message); }
+    }
+  }catch(e){ console.warn('[KB] externalizeInlineImages:', e && e.message); }
+  return content;
+}
+
 async function saveKnowledgeArticle(){
   const title=document.getElementById('k-title')?.value?.trim();
-  const content=document.getElementById('k-content')?.value?.trim();
+  let content=document.getElementById('k-content')?.value?.trim();
   const dept=document.getElementById('k-dept')?.value||'כללי';
   if(!title||!content){alert('יש למלא כותרת ותוכן');return;}
   if(!mgrEdits(dept)){ mgrDenyEdit(); return; }
   const msg=document.getElementById('k-save-msg');
   msg.style.display='flex'; msg.textContent='שומר...'; msg.style.color='var(--ice3)';
   const folderId=document.getElementById('k-folder-select')?.value||null;
+  content=await externalizeInlineImages(content);
   const insertData={title,content,dept};
   if(folderId) insertData.folder_id=folderId;
   const hasExpiry=document.getElementById('k-has-expiry')?.checked;
@@ -4995,7 +5027,7 @@ function closeKnowledgeEdit(){
 async function saveKnowledgeEdit(){
   if(!_editingKbId) return;
   const title = document.getElementById('k-edit-title').value.trim();
-  const content = document.getElementById('k-edit-content').value.trim();
+  let content = document.getElementById('k-edit-content').value.trim();
   const dept = document.getElementById('k-edit-dept').value;
   if(!title||!content){alert('יש למלא כותרת ותוכן');return;}
   const _orig = S_knowledge.find(a=>String(a.id)===String(_editingKbId));
@@ -5004,6 +5036,7 @@ async function saveKnowledgeEdit(){
   var editExpiryDate=document.getElementById('k-edit-expiry-date')?.value||'';
   var hasVisual=document.getElementById('k-edit-has-visual')?.checked||false;
   var folderId=document.getElementById('k-edit-folder')?.value||null;
+  content=await externalizeInlineImages(content);
   var updateData={title,content,dept,folder_id:folderId,expiry_date:hasEditExpiry&&editExpiryDate?editExpiryDate:null,has_visual:hasVisual};
   await logManagerAction('עריכת מאמר', 'כותרת: '+title+' | מאמר id='+_editingKbId);
   const {error} = await _sb.from('knowledge_base').update(updateData).eq('id',_editingKbId);
