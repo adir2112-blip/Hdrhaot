@@ -4689,6 +4689,30 @@ async function extractKnowledgeFile(input){
         const c=await p.getTextContent();
         txt+=c.items.map(s=>s.str).join(' ')+' ';
       }
+      // Image-only presentation (designed slides exported as pictures): pdf.js
+      // finds no selectable text, so the article would save blank. Instead
+      // render each page to a JPEG, upload it to the knowledge-files bucket, and
+      // embed the slides inline. The manager is signed in here, so the storage
+      // write is allowed; agents then see the full deck.
+      if(txt.replace(/\s/g,'').length < 20 && pdf.numPages > 0){
+        const _slideUrls=[];
+        for(let i=1;i<=pdf.numPages;i++){
+          status.textContent='🖼 ממיר שקופית '+i+' מתוך '+pdf.numPages+'...';
+          const p=await pdf.getPage(i);
+          const vp=p.getViewport({scale:1.6});
+          const cv=document.createElement('canvas');
+          cv.width=vp.width; cv.height=vp.height;
+          await p.render({canvasContext:cv.getContext('2d'),viewport:vp}).promise;
+          const blob=await new Promise(function(res){ cv.toBlob(res,'image/jpeg',0.82); });
+          const _fn=Date.now()+'-slide'+i+'.jpg';
+          const _up=await _sb.storage.from('knowledge-files').upload(_fn,blob,{contentType:'image/jpeg',upsert:false});
+          if(_up.error){ throw new Error('העלאת שקופית '+i+' נכשלה: '+_up.error.message); }
+          _slideUrls.push(_sb.storage.from('knowledge-files').getPublicUrl(_fn).data.publicUrl);
+        }
+        const _existing=(document.getElementById('k-content').value||'').trim();
+        txt=(_existing?_existing+'\n\n':'')+_slideUrls.map(function(u){ return '![שקופית]('+u+'){max-width:100%}'; }).join('\n\n');
+        const _hv=document.getElementById('k-has-visual'); if(_hv) _hv.checked=true;
+      }
     } else if(ext==='pptx'){
       // PPTX = zip of per-slide XML (ppt/slides/slideN.xml). Pull each slide's
       // title placeholder, body paragraphs and tables, and emit the app's own
