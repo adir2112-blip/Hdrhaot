@@ -1824,6 +1824,19 @@ input::placeholder, textarea::placeholder { color: var(--ice4); }
       </div>
       <div id="rep-stale-logins-table"></div>
     </div>
+
+    <!-- 🎓 AI training review: manager reviews agent Q&A, approves good answers
+         (reinforced) or writes the correct one (authoritative override). Each is
+         saved as a 🎓 knowledge article in "אימון הסוכן" and injected first into
+         the AI context. No new tables — reuses knowledge_base. -->
+    <div class="card" style="margin-top:16px" id="rep-training-card">
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:6px">
+        <div style="font-size:11px;font-weight:700;color:var(--ice3);font-family:'DM Mono',monospace;text-transform:uppercase;letter-spacing:0.08em">🎓 אימון הסוכן — תשובות AI לאישור</div>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--ice3);cursor:pointer"><input type="checkbox" id="rep-training-pending-only" checked onchange="renderAgentTraining()" style="width:15px;height:15px;cursor:pointer;accent-color:#7469A6"> רק ממתינות לבדיקה</label>
+      </div>
+      <div style="font-size:12px;color:var(--ice3);margin-bottom:12px;line-height:1.6">עבור על שאלות הנציגים והתשובות שהסוכן נתן. ✅ נכונה = הסוכן ימשיך לענות כך · ❌ לא נכונה = כתוב את התשובה הנכונה והסוכן ילמד להבא. מסונן לפי התקופה והמחלקה שלמעלה.</div>
+      <div id="rep-training-list"><div style="color:var(--ice3);text-align:center;padding:1rem">טוען...</div></div>
+    </div>
   </div>
 
   <!-- CONTROLS -->
@@ -5489,12 +5502,30 @@ async function buildKnowledgeContext(dept, question){
 
     return false;
   });
+  // Split off manager-approved answers / corrections (titled with 🎓, filed in
+  // "אימון הסוכן") — these are injected FIRST as authoritative ground truth,
+  // not mixed into the relevance-ranked body below.
+  const TRAIN_PREFIX='🎓 ';
+  const trainingArts = articles.filter(a=>(a.title||'').startsWith(TRAIN_PREFIX));
+  const normalArticles = articles.filter(a=>!(a.title||'').startsWith(TRAIN_PREFIX));
   // Articles are the primary knowledge source. Rank by relevance to the
   // actual question so long/relevant articles get FULL content instead of
   // a blind per-article truncation (see comment above buildKnowledgeContext).
   const today=new Date().toISOString().slice(0,10);
   const questionWords=tokenizeForRelevance(question||'');
-  const scoredArticles=articles.map(a=>({article:a, score:scoreArticleRelevance(a, questionWords)}));
+  // ⭐ Approved answers + corrections, ranked by relevance to THIS question so
+  // the block stays small; placed first so the model treats it as ground truth.
+  let trainBlock='';
+  if(trainingArts.length){
+    const scoredTrain=trainingArts
+      .map(a=>({a, score:scoreArticleRelevance({title:(a.title||'').replace(TRAIN_PREFIX,''), content:a.content}, questionWords)}))
+      .filter(x=>x.score>0).sort((x,y)=>y.score-x.score).slice(0,8);
+    if(scoredTrain.length){
+      trainBlock='⭐ תשובות מאושרות ותיקונים (אושרו ידנית ע״י מנהל — מדויק, גובר על כל מקור אחר):\n\n'+
+        scoredTrain.map(x=>x.a.content).join('\n\n---\n\n');
+    }
+  }
+  const scoredArticles=normalArticles.map(a=>({article:a, score:scoreArticleRelevance(a, questionWords)}));
   scoredArticles.sort((x,y)=>y.score-x.score);
 
   const ARTICLE_CONTEXT_BUDGET=60000; // chars across all articles combined
@@ -5565,7 +5596,7 @@ async function buildKnowledgeContext(dept, question){
     return '📄 תדריך: '+d.title+(cleanContent?'\nתוכן:\n'+cleanContent:'')+(qs?'\nשאלות ותשובות:\n'+qs.slice(0,1500):'');
   }).join('\n\n---\n\n');
 
-  const combined=[articleCtx,briefCtx,docCtx].filter(Boolean).join('\n\n===\n\n');
+  const combined=[trainBlock,articleCtx,briefCtx,docCtx].filter(Boolean).join('\n\n===\n\n');
   return combined;
 }
 
@@ -5589,12 +5620,15 @@ async function sendKnowledgeChat(mode){
   console.log('[AI] dept=',dept,'articles=',S_knowledge.length,'ctx=',ctx.length);
   // Build system message with knowledge - injected as first message every time
   const sysMsg = ctx
-    ? 'אתה עוזר AI של מוקד '+dept+'.'+
-      ' ענה בעברית, בצורה ברורה וישירה. כאשר קיים קישור בבסיס הידע — העתק אותו בדיוק מילה במילה ללא שינוי של אף תו.'+
+    ? 'אתה עוזר AI של מוקד '+dept+'. ענה בעברית, בצורה ברורה וישירה.'+
+      ' חוק ברזל: ענה אך ורק על סמך המידע שכתוב בבסיס הידע למטה. אסור בהחלט להמציא או לנחש פרטים שלא מופיעים מפורשות בבסיס הידע — במיוחד מספרי טלפון, קישורים, מחירים, סכומים, שמות ונהלים.'+
+      ' אם פרט מסוים שהנציג מבקש (למשל מספר טלפון) אינו מופיע בבסיס הידע — אל תמציא אותו בשום אופן. אמור במפורש שאין לך את הפרט הזה ושכדאי לבדוק מול מנהל, וענה על מה שכן ידוע.'+
+      ' כאשר קיים קישור בבסיס הידע — העתק אותו בדיוק מילה במילה ללא שינוי של אף תו.'+
       ' אם התשובה מופיעה בבסיס הידע — ענה ישירות. אל תגיד "פנה למנהל" אם המידע קיים.'+
+      ' הבלוק "⭐ תשובות מאושרות ותיקונים" (אם הוא קיים) אושר ידנית על ידי מנהל והוא הסמכותי ביותר — אם יש סתירה בינו לבין מקור אחר, הוא גובר.'+
       ' בסוף תשובתך הוסף בשורה חדשה: SOURCE:כותרת_המאמר (כותרת המאמר בדיוק כפי שמופיעה בבסיס הידע). אם השתמשת בכמה מאמרים: SOURCE:כותרת1|כותרת2'+
       '\n\n=== בסיס הידע של '+dept+' ===\n'+ctx+'\n=== סוף בסיס הידע ==='
-    : 'אתה עוזר AI של מוקד שירות. ענה בעברית.';
+    : 'אתה עוזר AI של מוקד שירות. ענה בעברית. אם אין לך מידע מאומת על השאלה — אמור זאת במפורש ואל תמציא פרטים.';
 
   if(mode==='admin') _adminKbHistory.push({role:'user',content:q});
   else _agentKbHistory.push({role:'user',content:q});
@@ -14970,6 +15004,115 @@ async function loadReports(){
   renderRepUsageTable();
   renderRepChart(loginArr, usageArr);
   renderRepStaleLoginsTable();
+  try{ renderAgentTraining(); }catch(e){ console.error('training render', e); }
+}
+
+// ── 🎓 AI training review (Reports tab) ──────────────────────────────────
+// Manager reviews agent Q&A (from ai_usage, already loaded into _repUsageFull)
+// and either approves the AI's answer (reinforced) or writes the correct one
+// (authoritative override). Each is saved as a knowledge_base article titled
+// with 🎓 and filed in "אימון הסוכן", so buildKnowledgeContext injects it first
+// as ground truth. No new tables / RLS — reuses the proven KB channel.
+var _trainingFolderName='אימון הסוכן';
+var _TRAIN_PREFIX='🎓 ';
+function _normQ(s){ return (s||'').trim().toLowerCase().replace(/\s+/g,' '); }
+function _trEsc(s){ return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+async function ensureTrainingFolder(){
+  if(!S_folders.length) await loadFolders();
+  var ex=S_folders.find(function(f){ return f.name===_trainingFolderName && !f.parent_id; });
+  if(ex) return ex.id;
+  var {data:found}=await _sb.from('kb_folders').select('id').eq('name',_trainingFolderName).is('parent_id',null).limit(1);
+  if(found && found.length) return found[0].id;
+  var {data,error}=await _sb.from('kb_folders').insert({name:_trainingFolderName, parent_id:null}).select().single();
+  if(error){ console.error('ensureTrainingFolder', error.message); return null; }
+  S_folders.push(data); return data.id;
+}
+// Questions that already have a 🎓 training article → treated as reviewed.
+function _reviewedQuestionSet(){
+  var set=new Set();
+  (S_knowledge||[]).forEach(function(a){
+    if((a.title||'').startsWith(_TRAIN_PREFIX)){
+      var line=((a.content||'').split('\n')[0]||'').replace(/^שאלה:\s*/,'').trim();
+      if(line) set.add(_normQ(line));
+    }
+  });
+  return set;
+}
+async function renderAgentTraining(){
+  var el=document.getElementById('rep-training-list');
+  if(!el) return;
+  try{
+    if(!S_knowledge || !S_knowledge.length) await loadKnowledge();
+    var rows=(window._repUsageFull||[]).filter(function(r){ return r && r.question; });
+    var pendingOnly=document.getElementById('rep-training-pending-only');
+    var reviewed=_reviewedQuestionSet();
+    var seen=new Set(); var list=[];
+    rows.forEach(function(r){
+      var k=_normQ(r.question);
+      if(seen.has(k)) return; seen.add(k);
+      r._reviewed=reviewed.has(k);
+      list.push(r);
+    });
+    if(pendingOnly && pendingOnly.checked) list=list.filter(function(r){ return !r._reviewed; });
+    window._trainingList=list;
+    if(!list.length){ el.innerHTML='<div style="color:var(--ok);text-align:center;padding:1rem">✓ אין שאלות לבדיקה בטווח הזה</div>'; return; }
+    el.innerHTML=list.map(function(r,i){
+      var dt=r.created_at?new Date(r.created_at).toLocaleString('he-IL',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
+      var badge=r._reviewed?'<span style="font-size:11px;color:var(--ok);font-weight:700">✓ נבדק</span>':'';
+      return '<div class="track-row" style="margin-bottom:12px" id="train-row-'+i+'">'+
+        '<div style="display:flex;justify-content:space-between;gap:8px;margin-bottom:6px">'+
+          '<div style="font-size:11px;color:var(--ice3);font-family:\'DM Mono\',monospace">'+_trEsc(r.agent_name||'')+' · '+_trEsc(r.dept||'')+' · '+dt+'</div>'+badge+
+        '</div>'+
+        '<div style="font-size:13px;color:var(--ice);margin-bottom:6px"><b>❓ '+_trEsc(r.question)+'</b></div>'+
+        '<div style="font-size:13px;color:var(--ice2);background:var(--ink3);border-radius:10px;padding:8px 12px;margin-bottom:8px;white-space:pre-wrap">'+_trEsc(r.answer||'')+'</div>'+
+        '<div style="display:flex;gap:8px" id="train-actions-'+i+'">'+
+          '<button class="btn btn-sm" style="background:rgba(5,150,105,0.15);border:1.5px solid rgba(5,150,105,0.4);color:#0E9C7C" onclick="trainingApprove('+i+')">✅ נכונה</button>'+
+          '<button class="btn btn-sm" style="background:rgba(196,59,54,0.1);border:1.5px solid rgba(196,59,54,0.3);color:#C43B36" onclick="trainingReject('+i+')">❌ לא נכונה</button>'+
+        '</div>'+
+        '<div id="train-fix-'+i+'" style="display:none;margin-top:8px">'+
+          '<textarea id="train-fix-input-'+i+'" placeholder="כתוב כאן את התשובה הנכונה שהסוכן צריך לתת..." style="width:100%;min-height:70px;background:var(--ink3);border:1px solid var(--line2);border-radius:10px;padding:10px;color:var(--ice);font-family:Sora,sans-serif;font-size:13px;box-sizing:border-box;direction:rtl"></textarea>'+
+          '<button class="btn btn-gold btn-sm" style="margin-top:6px" onclick="trainingSaveCorrection('+i+')">💾 שמור תיקון ולַמד את הסוכן</button>'+
+        '</div>'+
+      '</div>';
+    }).join('');
+  }catch(e){ el.innerHTML='<div style="color:var(--danger);text-align:center;padding:1rem">שגיאה בטעינת האימון: '+_trEsc(e.message)+'</div>'; }
+}
+async function _saveTrainingArticle(q, answer, dept, kind){
+  var folderId=await ensureTrainingFolder();
+  var label = kind==='correction' ? 'תשובה נכונה' : 'תשובה מאושרת';
+  var cleanQ=(q||'').replace(/\s*\n\s*/g,' ').trim();
+  var content='שאלה: '+cleanQ+'\n\n'+label+': '+(answer||'').trim();
+  var title=_TRAIN_PREFIX+cleanQ.slice(0,90);
+  var dep = dept && dept!=='all' ? dept : 'כללי';
+  var {data,error}=await _sb.from('knowledge_base').insert({title:title, content:content, dept:dep, folder_id:folderId||null}).select().single();
+  if(error) throw error;
+  if(data) S_knowledge.unshift(data);
+  return data;
+}
+async function trainingApprove(i){
+  var r=(window._trainingList||[])[i]; if(!r) return;
+  var actions=document.getElementById('train-actions-'+i);
+  try{
+    await _saveTrainingArticle(r.question, r.answer, r.dept, 'approved');
+    if(actions) actions.innerHTML='<div style="color:#0E9C7C;font-size:13px;font-weight:700;padding:4px">✅ אושר — הסוכן ימשיך לענות כך</div>';
+  }catch(e){ alert('שגיאה בשמירה: '+e.message); }
+}
+function trainingReject(i){
+  var fix=document.getElementById('train-fix-'+i);
+  if(fix){ fix.style.display='block'; var t=document.getElementById('train-fix-input-'+i); if(t) t.focus(); }
+}
+async function trainingSaveCorrection(i){
+  var r=(window._trainingList||[])[i]; if(!r) return;
+  var t=document.getElementById('train-fix-input-'+i);
+  var correct=t?t.value.trim():'';
+  if(!correct){ alert('כתוב את התשובה הנכונה לפני השמירה.'); return; }
+  try{
+    await _saveTrainingArticle(r.question, correct, r.dept, 'correction');
+    var fix=document.getElementById('train-fix-'+i);
+    var actions=document.getElementById('train-actions-'+i);
+    if(fix) fix.style.display='none';
+    if(actions) actions.innerHTML='<div style="color:#0E9C7C;font-size:13px;font-weight:700;padding:4px">✅ התיקון נשמר — הסוכן ילמד לענות נכון</div>';
+  }catch(e){ alert('שגיאה בשמירה: '+e.message); }
 }
 
 // Agents who haven't logged in for more than N days (or never). Reads
