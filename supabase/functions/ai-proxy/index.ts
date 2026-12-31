@@ -54,6 +54,30 @@ function agentLockedNow(): boolean {
   return mins < 7 * 60 + 30                      // Sun–Thu: locked before 07:30
 }
 
+// 31.12.2026: WhatsApp to the owner the moment the AI fails to answer a real caller
+// (OpenAI error / timeout / bad response). At most one message per 15 minutes,
+// throttled through app_settings so a long outage doesn't flood WhatsApp.
+const ERROR_ALERT_KEY = 'ai_error_alert_last'
+async function alertAiError(sb: ReturnType<typeof createClient>, who: string, detail: string) {
+  try {
+    const { data: last } = await sb.from('app_settings').select('value').eq('key', ERROR_ALERT_KEY).maybeSingle()
+    const lastTs = last?.value ? Date.parse(last.value) : 0
+    if (lastTs && Date.now() - lastTs < 15 * 60 * 1000) return
+    await sb.from('app_settings').upsert({ key: ERROR_ALERT_KEY, value: new Date().toISOString() }, { onConflict: 'key' })
+    const time = new Date().toLocaleTimeString('he-IL', { timeZone: 'Asia/Jerusalem', hour: '2-digit', minute: '2-digit' })
+    await fetch(WA_BOT_SEND, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        phone: ALERT_PHONE,
+        source: 'מערכת הדרכות',
+        message: `🚨 מערכת הדרכות: הסוכן החכם לא הצליח לענות (${time})\nמי: ${who}\nפרטים: ${detail.slice(0, 200)}\n\nאם זה חוזר - לפתוח שיחה עם Claude לבדיקה.`,
+      }),
+      signal: AbortSignal.timeout(8000),
+    })
+  } catch { /* alerting must never break the response */ }
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders })
@@ -159,10 +183,20 @@ Deno.serve(async (req) => {
       body: JSON.stringify({ model, messages, temperature, max_tokens: safeMaxTokens, response_format }),
     })
   } catch (e) {
+    await alertAiError(sb, isManager ? 'מנהל' : 'נציג', 'אין חיבור ל-OpenAI: ' + String(e))
     return json({ error: { message: 'upstream request failed: ' + String(e) } }, 502)
   }
 
-  const data = await openaiRes.json()
+  let data: any
+  try {
+    data = await openaiRes.json()
+  } catch (e) {
+    await alertAiError(sb, isManager ? 'מנהל' : 'נציג', `תשובה לא תקינה מ-OpenAI (סטטוס ${openaiRes.status})`)
+    return json({ error: { message: 'bad upstream response' } }, 502)
+  }
+  if (!openaiRes.ok) {
+    await alertAiError(sb, isManager ? 'מנהל' : 'נציג', `OpenAI החזיר ${openaiRes.status}: ${data?.error?.message || ''}`)
+  }
 
   // Total daily counter (same key the admin settings panel shows), now atomic.
   try {
