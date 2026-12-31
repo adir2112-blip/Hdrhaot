@@ -15065,8 +15065,12 @@ async function renderAgentTraining(){
     // Questions agents themselves marked ❌ — the strongest "worth checking" signal.
     var agentWrong=new Set();
     try{
-      var fb=await _sb.from('ai_feedback').select('question,is_correct').eq('is_correct',false);
-      (fb.data||[]).forEach(function(x){ if(x.question) agentWrong.add(_normQ(x.question)); });
+      // Timeout-guarded so a slow/stuck query can never freeze the training list.
+      var fb=await Promise.race([
+        _sb.from('ai_feedback').select('question,is_correct').eq('is_correct',false),
+        new Promise(function(res){ setTimeout(function(){ res({data:[]}); }, 5000); })
+      ]);
+      ((fb&&fb.data)||[]).forEach(function(x){ if(x.question) agentWrong.add(_normQ(x.question)); });
     }catch(e){}
     var seen=new Set(); var list=[];
     rows.forEach(function(r){
