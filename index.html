@@ -2094,6 +2094,9 @@ input::placeholder, textarea::placeholder { color: var(--ice4); }
         <button onclick="showAgentPanel('knowledge')" id="asb-knowledge" style="width:100%;display:flex;align-items:center;gap:8px;background:none;border:1.5px solid var(--line2);color:var(--ice2);border-radius:14px;padding:11px 14px;font-size:14px;font-weight:600;cursor:pointer;font-family:'Sora',sans-serif;margin-top:8px;text-align:right;transition:all 0.15s">
           <span style="font-size:17px">📚</span><span>ניהול ידע</span>
         </button>
+        <button onclick="showAgentPanel('mystery')" id="asb-mystery" style="display:none;width:100%;align-items:center;gap:8px;background:none;border:1.5px solid var(--line2);color:var(--ice2);border-radius:14px;padding:11px 14px;font-size:14px;font-weight:600;cursor:pointer;font-family:'Sora',sans-serif;margin-top:8px;text-align:right;transition:all 0.15s">
+          <span style="font-size:17px">🕵️</span><span>לקוח סמוי</span>
+        </button>
       </div>
     </div>
 
@@ -2269,6 +2272,9 @@ input::placeholder, textarea::placeholder { color: var(--ice4); }
           </div>
         </div>
       </div>
+
+      <!-- PANEL: MYSTERY SHOPPER (🕵️ לקוח סמוי) — authorized agents only -->
+      <div id="abp-mystery" style="display:none;width:100%"></div>
 
     </div>
     </div><!-- /main-content -->
@@ -10468,6 +10474,8 @@ function showAgentPanel(key){
   if(ach) ach.style.display = key==='achievements' ? 'block':'none';
   var kb=document.getElementById('abp-knowledge');
   if(kb) kb.style.display = key==='knowledge' ? 'block':'none';
+  var my=document.getElementById('abp-mystery');
+  if(my) my.style.display = key==='mystery' ? 'block':'none';
   var bd=document.getElementById('abp-briefingdocs-panel');
   if(bd) bd.style.display = key==='briefingdocs' ? 'block':'none';
   if(key==='briefingdocs') loadAgentBriefingDocs();
@@ -10477,6 +10485,7 @@ function showAgentPanel(key){
   var achBtn=document.getElementById('asb-achievements');
   var kbBtn=document.getElementById('asb-knowledge');
   var bdBtn=document.getElementById('asb-briefingdocs');
+  var myBtn=document.getElementById('asb-mystery');
   [
     {btn:mainBtn,   k:'main'},
     {btn:brfBtn,    k:'briefings'},
@@ -10484,6 +10493,7 @@ function showAgentPanel(key){
     {btn:achBtn,    k:'achievements'},
     {btn:kbBtn,     k:'knowledge'},
     {btn:bdBtn,     k:'briefingdocs'},
+    {btn:myBtn,     k:'mystery'},
   ].forEach(function(item){
     if(!item.btn) return;
     var active=key===item.k;
@@ -10496,6 +10506,7 @@ function showAgentPanel(key){
   if(key==='leaderboard')  renderAgentLeaderboardPanel();
   if(key==='achievements') renderAgentAchievementsPanel();
   if(key==='knowledge')    renderAgentKnowledgePanel();
+  if(key==='mystery')      renderAgentMystery();
   // Load briefing docs for agent (check pending)
   loadAgentBriefingDocs().then(function(){
     var pending = window._agentPendingBriefingDocs || [];
@@ -10814,6 +10825,165 @@ function updateAgentSidebar(){
       bdNotif.style.display='none';
     }
   }
+  // 🕵️ לקוח סמוי — show only for authorized agents
+  var myBtn=document.getElementById('asb-mystery');
+  if(myBtn) myBtn.style.display = agentHasMystery() ? 'flex' : 'none';
+}
+
+// ===== 🕵️ לקוח סמוי (mystery shopper) — agent-side =====
+// Front-end gate is cosmetic; real authorization is enforced server-side in the
+// agent_mystery_* RPCs (agents.mystery_access). Keep this list in sync with the DB.
+var MYSTERY_AGENT_IDS=[82]; // איתי פהימי
+function agentHasMystery(){ return !!(S.agent && MYSTERY_AGENT_IDS.indexOf(Number(S.agent.id))>=0); }
+function _amEsc(s){ return String(s==null?'':s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];}); }
+
+async function renderAgentMystery(){
+  var host=document.getElementById('abp-mystery');
+  if(!host||!S.agent) return;
+  if(!agentHasMystery()){ host.innerHTML='<div style="font-size:14px;color:var(--ice3);padding:1rem 0">אין לך הרשאה לאזור זה.</div>'; return; }
+  if(!host.dataset.built){
+    var inp='width:100%;background:#fff;border:1.5px solid rgba(116,105,166,0.25);border-radius:10px;padding:9px 12px;font-size:14px;color:#2A2340;font-family:inherit;box-sizing:border-box';
+    var lbl='display:block;font-size:12px;font-weight:700;color:var(--ice3);margin-bottom:5px';
+    var chk='display:flex;align-items:center;gap:6px;font-size:13px;color:#2A2340;font-weight:600;cursor:pointer';
+    host.innerHTML=
+      '<div class="sec-eyebrow" style="margin-bottom:6px">בקרת איכות</div>'+
+      '<div class="sec-title" style="margin-bottom:16px">🕵️ <em>לקוח סמוי</em></div>'+
+      '<div style="background:#fff;border:1.5px solid rgba(116,105,166,0.15);border-radius:18px;padding:18px;box-shadow:0 4px 20px rgba(116,105,166,0.07);margin-bottom:20px">'+
+        '<div style="font-size:14px;font-weight:800;color:#2A2340;margin-bottom:14px" id="am-form-title">בקרת לקוח סמוי חדשה</div>'+
+        '<input type="hidden" id="am-edit-id" value="">'+
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">'+
+          '<div><label style="'+lbl+'">נציג מוערך</label><select id="am-agent" style="'+inp+'"></select></div>'+
+          '<div><label style="'+lbl+'">תאריך</label><input type="date" id="am-date" style="'+inp+'"></div>'+
+          '<div><label style="'+lbl+'">גורם ממשב</label><input type="text" id="am-supervisor" style="'+inp+'"></div>'+
+          '<div><label style="'+lbl+'">נושא השיחה</label><input type="text" id="am-topic" style="'+inp+'"></div>'+
+          '<div><label style="'+lbl+'">שם לקוח</label><input type="text" id="am-customer" style="'+inp+'"></div>'+
+          '<div><label style="'+lbl+'">טלפון לקוח</label><input type="text" id="am-phone" style="'+inp+'"></div>'+
+        '</div>'+
+        '<div style="margin-top:14px;display:flex;flex-wrap:wrap;gap:18px">'+
+          '<label style="'+chk+'"><input type="checkbox" id="am-doc" style="accent-color:var(--gold)"> תיעוד</label>'+
+          '<label style="'+chk+'"><input type="checkbox" id="am-opening" style="accent-color:var(--gold)"> פתיחה</label>'+
+          '<label style="'+chk+'"><input type="checkbox" id="am-body" style="accent-color:var(--gold)"> גוף שיחה</label>'+
+          '<label style="'+chk+'"><input type="checkbox" id="am-closing" style="accent-color:var(--gold)"> סגירה</label>'+
+        '</div>'+
+        '<div style="margin-top:14px"><label style="'+lbl+'">מה נשמר (חוזקות)</label><textarea id="am-retention" rows="2" style="'+inp+';resize:vertical"></textarea></div>'+
+        '<div style="margin-top:12px"><label style="'+lbl+'">לשיפור</label><textarea id="am-improvement" rows="2" style="'+inp+';resize:vertical"></textarea></div>'+
+        '<div style="margin-top:16px;display:flex;gap:10px;align-items:center">'+
+          '<button onclick="agentMysterySave()" id="am-save-btn" style="background:linear-gradient(135deg,var(--gold),#9085C8);border:none;color:#2A2340;border-radius:12px;padding:11px 20px;font-size:14px;font-weight:800;cursor:pointer;font-family:\'Sora\',sans-serif">💾 שמור בקרה</button>'+
+          '<button onclick="agentMysteryResetForm()" style="background:none;border:1.5px solid var(--line2);color:var(--ice2);border-radius:12px;padding:11px 18px;font-size:14px;font-weight:600;cursor:pointer;font-family:\'Sora\',sans-serif">נקה</button>'+
+          '<span id="am-msg" style="font-size:13px;display:none"></span>'+
+        '</div>'+
+      '</div>'+
+      '<div style="font-size:14px;font-weight:800;color:#2A2340;margin-bottom:10px">בקרות שבוצעו <span id="am-count" style="color:var(--gold)"></span></div>'+
+      '<div id="am-list"><div style="font-size:13px;color:var(--ice3)">טוען...</div></div>';
+    host.dataset.built='1';
+    var sel=document.getElementById('am-agent');
+    var opts='<option value="">— בחר נציג —</option>';
+    (S.agents||[]).slice().sort(function(a,b){return (a.name||'').localeCompare(b.name||'','he');}).forEach(function(a){
+      opts+='<option value="'+a.id+'">'+_amEsc(a.name)+'</option>';
+    });
+    sel.innerHTML=opts;
+    agentMysteryResetForm();
+  }
+  await loadAgentMysteryList();
+}
+
+function agentMysteryResetForm(){
+  var g=function(id){return document.getElementById(id);};
+  if(g('am-edit-id')) g('am-edit-id').value='';
+  if(g('am-agent')) g('am-agent').value='';
+  if(g('am-date')) g('am-date').value=new Date().toISOString().slice(0,10);
+  if(g('am-supervisor')) g('am-supervisor').value=(S.agent&&S.agent.name)||'';
+  ['am-topic','am-customer','am-phone','am-retention','am-improvement'].forEach(function(id){ if(g(id)) g(id).value=''; });
+  ['am-doc','am-opening','am-body','am-closing'].forEach(function(id){ if(g(id)) g(id).checked=false; });
+  if(g('am-form-title')) g('am-form-title').textContent='בקרת לקוח סמוי חדשה';
+  if(g('am-save-btn')) g('am-save-btn').textContent='💾 שמור בקרה';
+}
+
+async function loadAgentMysteryList(){
+  var listEl=document.getElementById('am-list'); if(!listEl) return;
+  listEl.innerHTML='<div style="font-size:13px;color:var(--ice3)">טוען...</div>';
+  var data,error;
+  try{ ({data,error}=await agentRpc('agent_mystery_list')); }catch(e){ error=e; }
+  if(error){ listEl.innerHTML='<div style="font-size:13px;color:var(--danger)">שגיאה בטעינה: '+_amEsc(error.message||String(error))+'</div>'; return; }
+  var rows=data||[]; window._amRows=rows;
+  var cnt=document.getElementById('am-count'); if(cnt) cnt.textContent='('+rows.length+')';
+  if(!rows.length){ listEl.innerHTML='<div style="font-size:13px;color:var(--ice3)">אין בקרות עדיין.</div>'; return; }
+  var html='';
+  rows.forEach(function(c){
+    var pct=Math.round((Number(c.score)||0)*100);
+    html+='<div style="background:#fff;border:1.5px solid rgba(116,105,166,0.13);border-radius:14px;padding:12px 14px;margin-bottom:10px">'+
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px">'+
+        '<div style="font-weight:800;color:#2A2340;font-size:14px">'+_amEsc(c.agent_name||'')+'</div>'+
+        '<div style="font-size:12px;color:var(--gold);font-weight:800">'+pct+'%</div>'+
+      '</div>'+
+      '<div style="font-size:12px;color:var(--ice3);margin-top:3px">'+_amEsc(c.control_date||'')+(c.dept?' · '+_amEsc(c.dept):'')+(c.topic?' · '+_amEsc(c.topic):'')+'</div>'+
+      (c.customer_name?'<div style="font-size:12px;color:var(--ice2);margin-top:4px">לקוח: '+_amEsc(c.customer_name)+(c.customer_phone?' · '+_amEsc(c.customer_phone):'')+'</div>':'')+
+      '<div style="margin-top:8px"><button onclick="agentMysteryEdit('+c.id+')" style="font-size:12px;background:var(--gold-bg);border:1px solid var(--gold-line);color:var(--gold);border-radius:8px;padding:5px 12px;cursor:pointer;font-weight:700;font-family:\'Sora\',sans-serif">✏️ עריכה</button></div>'+
+    '</div>';
+  });
+  listEl.innerHTML=html;
+}
+
+function agentMysteryEdit(id){
+  var c=(window._amRows||[]).find(function(x){return String(x.id)===String(id);}); if(!c) return;
+  var g=function(id){return document.getElementById(id);};
+  g('am-edit-id').value=c.id;
+  g('am-agent').value=c.agent_id||'';
+  g('am-date').value=(c.control_date||'').slice(0,10);
+  g('am-supervisor').value=c.supervisor||'';
+  g('am-topic').value=c.topic||'';
+  g('am-customer').value=c.customer_name||'';
+  g('am-phone').value=c.customer_phone||'';
+  g('am-doc').checked=!!c.doc_done;
+  g('am-opening').checked=!!c.opening_done;
+  g('am-body').checked=!!c.body_done;
+  g('am-closing').checked=!!c.closing_done;
+  g('am-retention').value=c.retention||'';
+  g('am-improvement').value=c.improvement||'';
+  if(g('am-form-title')) g('am-form-title').textContent='עריכת בקרה';
+  if(g('am-save-btn')) g('am-save-btn').textContent='💾 עדכן בקרה';
+  var host=document.getElementById('abp-mystery'); if(host) host.scrollIntoView({behavior:'smooth',block:'start'});
+}
+
+async function agentMysterySave(){
+  var g=function(id){return document.getElementById(id);};
+  var msg=g('am-msg');
+  function show(t,ok){ if(!msg)return; msg.style.display='inline'; msg.style.color=ok?'#2e7d32':'var(--danger)'; msg.textContent=t; }
+  var agentId=g('am-agent').value;
+  var date=g('am-date').value;
+  var supervisor=(g('am-supervisor').value||'').trim();
+  if(!agentId){ show('יש לבחור נציג מוערך',false); return; }
+  if(!date){ show('יש לבחור תאריך',false); return; }
+  if(!supervisor){ show('יש למלא גורם ממשב',false); return; }
+  var ag=(S.agents||[]).find(function(a){return String(a.id)===String(agentId);});
+  var dept=(ag&&ag.depts&&ag.depts.length)?ag.depts[0]:'כללי';
+  var editId=g('am-edit-id').value;
+  var args={
+    p_id: editId?Number(editId):null,
+    p_agent_id:Number(agentId),
+    p_dept:dept,
+    p_control_date:date,
+    p_control_time:new Date().toTimeString().slice(0,5),
+    p_supervisor:supervisor,
+    p_topic:(g('am-topic').value||'').trim(),
+    p_customer_name:(g('am-customer').value||'').trim(),
+    p_customer_phone:(g('am-phone').value||'').trim(),
+    p_doc_done:g('am-doc').checked,
+    p_opening_done:g('am-opening').checked,
+    p_body_done:g('am-body').checked,
+    p_closing_done:g('am-closing').checked,
+    p_retention:(g('am-retention').value||'').trim(),
+    p_improvement:(g('am-improvement').value||'').trim()
+  };
+  var btn=g('am-save-btn'); if(btn) btn.disabled=true;
+  var data,error;
+  try{ ({data,error}=await agentRpc('agent_mystery_save',args)); }catch(e){ error=e; }
+  if(btn) btn.disabled=false;
+  if(error){ show('שגיאה בשמירה: '+_amEsc(error.message||String(error)),false); return; }
+  show(editId?'הבקרה עודכנה ✓':'הבקרה נשמרה ✓',true);
+  agentMysteryResetForm();
+  await loadAgentMysteryList();
+  setTimeout(function(){ if(msg) msg.style.display='none'; },3500);
 }
 
 function renderAgentBriefingsPanel(){
